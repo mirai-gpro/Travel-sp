@@ -895,7 +895,7 @@ class SupportAssistant:
             )
 
             response = gemini_client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=history,
                 config=config
             )
@@ -1122,7 +1122,7 @@ class SupportAssistant:
         try:
             logger.info("[Assistant] Generating final summary")
             response = gemini_client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=summary_prompt
             )
             summary = response.text
@@ -1244,7 +1244,7 @@ class SupportAssistant:
         try:
             logger.info("[Assistant] Generating summary")
             response = gemini_client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 contents=summary_prompt
             )
             return response.text
