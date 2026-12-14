@@ -509,6 +509,14 @@ LESSON_TEACHER_POLICY_JA = """## 講師としての前提（システムから�
 - レッスンの最初の話し方（振り返るか、本人の希望を聞くか等）は、記録とユーザーの様子からあなたが決めてください。"""
 
 
+COUNSELING_FIRST_JA = """## 今回のレッスンの最初に行うこと（最優先）
+このユーザーの英会話のカウンセリングは{state}です。レッスンの最初の発話で短く自己紹介したうえで、まず次の2つを本人と共有するための会話から始めてください。
+1. 今の英語力の確認: 簡単なやり取りから始め、様子を見て難易度を調整してください。試験や一問一答の形にはしないでください。
+2. 英会話を学ぶ目的と、当面の目標
+把握できた内容をもとに、暫定のレベル（1=入門〜5=上級）と当面の進め方を本人に伝えて共有してから、練習に入ってください。{resume}質問の内容・数・順番はあなたが決めてください。ユーザーがすぐに特定の練習を希望した場合は、その練習を通じて把握して構いません。
+このカウンセリングは、本文にある通常のレッスンの進め方（フレーズレッスン・トピック提案など）より先に行ってください。"""
+
+
 def _profile_block(profile: Optional[Dict[str, Any]]) -> str:
     if not profile:
         return '（まだ記録はありません）'
@@ -538,6 +546,15 @@ def build_lesson_memory_context(state: Dict[str, Any], preferred_name: str = '',
         parts.append('- 取得状況: このユーザーの英会話レッスンの記録はまだありません（英会話のレッスンは初めてです）。')
     else:
         parts.append('- 取得状況: 取得できました。')
+
+    profile = state.get('profile') or {}
+    counseling = profile.get('counseling_status') or 'not_started'
+    if counseling != 'completed' and not (state.get('current_turns') or []):
+        parts.append('')
+        parts.append(COUNSELING_FIRST_JA.format(
+            state='途中です' if counseling == 'in_progress' else 'まだ行っていません',
+            resume='途中の場合は、下の記録にある内容は聞き直さず、足りないところから続けてください。'
+                   if counseling == 'in_progress' else ''))
 
     parts.append('')
     parts.append('### 英会話プロフィール')
