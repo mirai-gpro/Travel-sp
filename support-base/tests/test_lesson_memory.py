@@ -382,3 +382,30 @@ def test_recorder_writes_in_background_and_skips_blank(db):
     assert rec.flush()
     assert [(t['role'], t['text']) for t in db.tables['lesson_turns']] == [('user', 'hello')]
     assert db.tables['lesson_sessions'][0]['last_turn_at']
+
+
+# ---------------------------------------------------------------- 初回カウンセリングを最初に行う
+def test_first_lesson_puts_counseling_first(store, db):
+    lm.authorize(store, 'u', None)
+    lm.begin_lesson(store, 'u', 'l1', now=db.clock)
+    text = lm.build_lesson_memory_context(lm.load_memory_state(store, 'u', 'l1', []))
+    assert '今回のレッスンの最初に行うこと（最優先）' in text and 'まだ行っていません' in text
+    assert '今の英語力の確認' in text and '目的と、当面の目標' in text and '暫定のレベル' in text
+
+
+def test_counseling_in_progress_continues_without_repeating(store, db):
+    lm.authorize(store, 'u', None)
+    db.tables['lesson_profiles'][0].update({'counseling_status': 'in_progress', 'learning_goal': 'イタリア旅行'})
+    lm.begin_lesson(store, 'u', 'l1', now=db.clock)
+    text = lm.build_lesson_memory_context(lm.load_memory_state(store, 'u', 'l1', []))
+    assert '途中です' in text and '聞き直さず' in text and 'イタリア旅行' in text
+
+
+def test_counseling_done_or_resumed_lesson_has_no_counseling_instruction(store, db):
+    lm.authorize(store, 'u', None)
+    db.tables['lesson_profiles'][0].update({'counseling_status': 'completed', 'level': 2})
+    lm.begin_lesson(store, 'u', 'l1', now=db.clock)
+    assert '最優先' not in lm.build_lesson_memory_context(lm.load_memory_state(store, 'u', 'l1', []))
+    db.tables['lesson_profiles'][0]['counseling_status'] = 'not_started'
+    store.add_turn('l1', 'user', 'I want to travel')                    # 接続の作り直し（同じレッスンの途中）
+    assert '最優先' not in lm.build_lesson_memory_context(lm.load_memory_state(store, 'u', 'l1', []))
