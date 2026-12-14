@@ -114,13 +114,19 @@ export class LessonController extends CoreController {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          user_info: { user_id: userId },
+          user_info: {
+            user_id: userId,
+            // 英会話レッスン Phase 1: 論理レッスンID（タブ単位）と学習記憶の所有鍵
+            lesson_id: this.readStorage(sessionStorage, LessonController.LESSON_ID_KEY),
+            lesson_key: this.readStorage(localStorage, LessonController.LESSON_KEY_KEY)
+          },
           language: this.currentLanguage,
           mode: 'lesson'
         })
       });
       const data = await res.json();
       this.sessionId = data.session_id;
+      this.applyLessonStart(data.lesson);
 
       // 2. UIを有効化
       this.els.userInput.disabled = false;
@@ -143,6 +149,17 @@ export class LessonController extends CoreController {
   protected initSocket() {
     // ★ 親クラスのinitSocket()を呼んでLiveAPIリスナーも登録
     super.initSocket();
+
+    // 英会話レッスン Phase 1: 学習記憶の取得状況（障害を隠さない）
+    this.socket.on('lesson_memory_status', (data: any) => {
+      const status = data?.status;
+      console.log('[LessonMemory] status:', status);
+      if (status === 'error' || status === 'denied') {
+        this.addMessage('system', status === 'error'
+          ? '学習記録を読み込めませんでした。今回のレッスンでは過去の記録を参照できません。'
+          : 'この端末からは学習記録にアクセスできません。過去の記録は参照できず、今回の記録も保存されません。');
+      }
+    });
 
     // レッスン版のtranscriptハンドラを上書き
     this.socket.off('transcript');
@@ -221,9 +238,58 @@ export class LessonController extends CoreController {
   }
 
   // モード切り替え処理 - コンシェルジュモードへページ遷移
-  private toggleMode() {
+  // ========================================
+  // 英会話レッスン Phase 1: 論理レッスンIDと学習記憶の所有鍵
+  // ========================================
+  private static readonly LESSON_ID_KEY = 'travel_lesson_id';         // sessionStorage（タブ単位）
+  private static readonly LESSON_KEY_KEY = 'travel_lesson_memory_key'; // localStorage（user_id と同じ端末単位）
+
+  private readStorage(storage: Storage, key: string): string | null {
+    try { return storage.getItem(key); } catch (e) { return null; }
+  }
+
+  private writeStorage(storage: Storage, key: string, value: string | null) {
+    try {
+      if (value === null) storage.removeItem(key); else storage.setItem(key, value);
+    } catch (e) {
+      console.error('[LessonMemory] storage error:', e);
+    }
+  }
+
+  private applyLessonStart(lesson: any) {
+    if (!lesson) return;
+    if (lesson.lesson_key) this.writeStorage(localStorage, LessonController.LESSON_KEY_KEY, lesson.lesson_key);
+    if (lesson.lesson_id) this.writeStorage(sessionStorage, LessonController.LESSON_ID_KEY, lesson.lesson_id);
+    console.log('[LessonMemory] lesson start:', lesson.memory_status, lesson.lesson_id || '');
+  }
+
+  private async endLesson() {
+    const lessonId = this.readStorage(sessionStorage, LessonController.LESSON_ID_KEY);
+    if (!lessonId) return;
+    this.writeStorage(sessionStorage, LessonController.LESSON_ID_KEY, null);
+    try {
+      const res = await fetch(`${this.apiBase}/api/lesson/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          user_id: this.getUserId(),
+          lesson_id: lessonId,
+          lesson_key: this.readStorage(localStorage, LessonController.LESSON_KEY_KEY)
+        })
+      });
+      console.log('[LessonMemory] lesson end:', res.status);
+    } catch (e) {
+      // 送れなくても発話はサーバーに残り、次回のレッスン開始時に記録が作られる
+      console.error('[LessonMemory] lesson end error:', e);
+    }
+  }
+
+  private async toggleMode() {
     const isChecked = (this.els.modeSwitch as HTMLInputElement)?.checked;
     if (isChecked) {
+      // 英会話レッスン Phase 1: モード切替はレッスン終了。メモ作成をサーバーに依頼してから移動する
+      await this.endLesson();
       // コンシェルジュモードへページ遷移
       console.log('[LessonController] Switching to Concierge mode...');
       window.location.href = '/concierge';

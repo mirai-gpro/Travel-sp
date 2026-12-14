@@ -208,6 +208,9 @@ def _get_returning_user_context(preferred_name: str, name_honorific: str) -> str
 
 def _build_lesson_user_context(user_profile: dict = None) -> str:
     """レッスンモードのユーザーコンテキストを構築"""
+    # 英会話レッスン Phase 1: 長期記憶のコンテキストがあれば、それを使う（固定の挨拶台本は使わない）
+    if user_profile and user_profile.get('lesson_memory_context'):
+        return user_profile['lesson_memory_context']
     if not user_profile:
         return _get_lesson_first_visit_context()
 
@@ -357,6 +360,8 @@ class LiveAPISession:
         self.voice_model = voice_model  # REST TTS用音声モデル名（例: ja-JP-Chirp3-HD-Leda）
         self.live_voice = live_voice    # LiveAPI用音声名（例: Leda）
         self.user_id = user_id  # 長期記憶のプロファイル更新に使用
+        # 英会話レッスン Phase 1: 確定発話の通知先（lesson のみ app 側で設定。None なら何もしない）
+        self.history_listener = None
 
         # 初期あいさつフェーズ（ダミーメッセージのinput_transcriptionを非表示）
         # （仕様書02 セクション4.5.5）
@@ -1746,6 +1751,11 @@ class LiveAPISession:
     def _add_to_history(self, role: str, text: str):
         """会話履歴に追加"""
         self.conversation_history.append({"role": role, "text": text})
+        if self.history_listener is not None:
+            try:
+                self.history_listener(role, text)
+            except Exception as e:
+                logger.error(f"[LiveAPI] 発話の記録通知に失敗: {e}")
         if len(self.conversation_history) > 20:
             self.conversation_history = self.conversation_history[-20:]
 
