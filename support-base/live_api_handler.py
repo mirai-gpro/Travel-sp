@@ -36,7 +36,8 @@ A2E_EXPRESSION_FPS = 30
 
 # stt_stream.py から転記（変更禁止）
 # 2026-11: gemini-3.8-live へ切替（ユーザー指示）。旧: "gemini-3.1-flash-live-preview"
-LIVE_API_MODEL = "gemini-3.8-live"
+# 2026-12: gemini-4-live へ切替（ユーザー指示）。旧: "gemini-3.8-live"
+LIVE_API_MODEL = "gemini-4-live"
 MAX_AI_CHARS_BEFORE_RECONNECT = 800
 LONG_SPEECH_THRESHOLD = 500
 
@@ -102,8 +103,26 @@ _generate_cached_audio()
 # ============================================================
 
 
+# LiveAPI 用の暫定パッチ（読み方の指定）。GCS プロンプトと矛盾しない追記のみ。安定確認後は GCS 版へ統合する。
+# 読み間違いが確認された語を「漢字（読み）」の形で追加する。
+LIVEAPI_READING_GUIDE_JA = """
+
+## 読み方の注意
+次の言葉は、必ず括弧内の読み方で発音してください。
+- 老舗（しにせ）"""
+
+
 def build_system_instruction(mode: str, user_profile: dict = None,
                              system_prompts: dict = None, language: str = 'ja') -> str:
+    """モードに応じたシステムインストラクション。日本語では末尾に読み方の注意（LIVEAPI_READING_GUIDE_JA）を付ける。"""
+    prompt = _build_system_instruction_base(mode, user_profile, system_prompts, language)
+    if language == 'ja':
+        prompt += LIVEAPI_READING_GUIDE_JA
+    return prompt
+
+
+def _build_system_instruction_base(mode: str, user_profile: dict = None,
+                                     system_prompts: dict = None, language: str = 'ja') -> str:
     """モードに応じたシステムインストラクションを組み立てる
     （03_prompt_modification_spec.md セクション7.1）
 
