@@ -178,7 +178,8 @@ allowed_origins = [
     "https://gourmet-sp3.vercel.app",
     "https://travel-sp.vercel.app",
     "https://travel-sp-git-preview-live38-mirais-projects-87257550.vercel.app",  # 検証用プレビュー専用（本番に merge しない）
-    "http://localhost:4321"
+    "http://localhost:4321",
+    "https://travel-sp-git-preview-lesson1-mirais-projects-87257550.vercel.app",  # 英会話レッスン Phase 1 検証用プレビュー専用（本番に merge しない）
 ]
 
 # SocketIO初期化 (cors_allowed_originsを明示的に指定)
