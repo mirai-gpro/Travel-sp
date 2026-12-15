@@ -163,10 +163,15 @@ export class LessonController extends CoreController {
 
     // 英会話レッスン: 講師の発話の書き起こしは画面に出さない（耳で聞いて理解する練習のため）。
     // 画面に出すのは、講師（LLM）が show_on_screen で選んだ内容だけ（lesson_display）。
+    // 例外: 冒頭のあいさつ（Live 開始から greeting_done まで）だけは書き起こしを表示する
+    this.socket.on('live_ready', () => { this.showGreetingTranscript = true; });
+    this.socket.on('greeting_done', () => { this.showGreetingTranscript = false; });
     this.socket.off('ai_transcript');
     this.socket.on('ai_transcript', (data: any) => {
       if (!this.isLiveMode) return;
-      if (data?.text) this.aiTranscriptBuffer += data.text;
+      if (!data?.text) return;
+      this.aiTranscriptBuffer += data.text;
+      if (this.showGreetingTranscript) this.renderGreetingTranscript();
     });
     this.socket.on('lesson_display', (data: any) => {
       if (!data?.text) return;
@@ -266,6 +271,31 @@ export class LessonController extends CoreController {
     } catch (e) {
       console.error('[LessonMemory] storage error:', e);
     }
+  }
+
+  private showGreetingTranscript = false;
+
+  // 冒頭のあいさつの書き起こし（core の表示と同じ要素・クラス。turn_complete で core が確定する）。文字として描画する
+  private renderGreetingTranscript() {
+    let el = this.els.chatArea.querySelector('.message.assistant.live-streaming') as HTMLElement | null;
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'message assistant live-streaming';
+      const avatar = document.createElement('div');
+      avatar.className = 'message-avatar';
+      avatar.textContent = '🍽';
+      const content = document.createElement('div');
+      content.className = 'message-content';
+      const text = document.createElement('span');
+      text.className = 'message-text';
+      content.appendChild(text);
+      el.appendChild(avatar);
+      el.appendChild(content);
+      this.els.chatArea.appendChild(el);
+    }
+    const textEl = el.querySelector('.message-text');
+    if (textEl) textEl.textContent = this.aiTranscriptBuffer;
+    this.els.chatArea.scrollTop = this.els.chatArea.scrollHeight;
   }
 
   // 講師が画面に出すと決めた内容のカード（LLM の出力なので HTML として扱わず、文字として表示する）
