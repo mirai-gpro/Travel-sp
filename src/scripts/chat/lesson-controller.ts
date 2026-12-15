@@ -163,9 +163,11 @@ export class LessonController extends CoreController {
 
     // 英会話レッスン: 講師の発話の書き起こしは画面に出さない（耳で聞いて理解する練習のため）。
     // 画面に出すのは、講師（LLM）が show_on_screen で選んだ内容だけ（lesson_display）。
-    // 例外: 冒頭のあいさつ（Live 開始から greeting_done まで）だけは書き起こしを表示する
+    // 例外: Live の接続ごとに、講師の最初の発話（あいさつ・再開の一言）だけは書き起こしを表示する。
+    // 起動時はソフトリセットが2回走り、2回目の接続ではあいさつが省かれて greeting_done が先に届くため、
+    // 終わりの合図は greeting_done ではなく、最初の turn_complete にする。
     this.socket.on('live_ready', () => { this.showGreetingTranscript = true; });
-    this.socket.on('greeting_done', () => { this.showGreetingTranscript = false; });
+    this.socket.on('turn_complete', () => { this.showGreetingTranscript = false; });
     this.socket.off('ai_transcript');
     this.socket.on('ai_transcript', (data: any) => {
       if (!this.isLiveMode) return;
