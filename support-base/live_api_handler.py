@@ -208,7 +208,7 @@ SHOW_ON_SCREEN_DECLARATION = types.FunctionDeclaration(
     name="show_on_screen",
     behavior=types.Behavior.NON_BLOCKING,
     description=(
-        "ユーザーの画面に文字を表示する。あなたの発話は画面に表示されない。"
+        "ユーザーの画面に、はっきり読める文字を表示する。あなたの発話は画面では伏せ字になっている。"
         "新しい表現を教えたら、ユーザーが言ってみた後に必ずこれで表現と日本語の意味を表示する。"
         "ユーザーが言えなかった表現の正解や、ユーザーが文字で見たいと求めた時にも使う。"
         "聞き取りの練習中や、ユーザーに言わせる前には、答えになる英文を表示しない。"
