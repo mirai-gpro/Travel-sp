@@ -161,6 +161,18 @@ export class LessonController extends CoreController {
       }
     });
 
+    // 英会話レッスン: 講師の発話の書き起こしは画面に出さない（耳で聞いて理解する練習のため）。
+    // 画面に出すのは、講師（LLM）が show_on_screen で選んだ内容だけ（lesson_display）。
+    this.socket.off('ai_transcript');
+    this.socket.on('ai_transcript', (data: any) => {
+      if (!this.isLiveMode) return;
+      if (data?.text) this.aiTranscriptBuffer += data.text;
+    });
+    this.socket.on('lesson_display', (data: any) => {
+      if (!data?.text) return;
+      this.addLessonCard(String(data.text), data.meaning ? String(data.meaning) : '');
+    });
+
     // レッスン版のtranscriptハンドラを上書き
     this.socket.off('transcript');
     this.socket.on('transcript', (data: any) => {
@@ -254,6 +266,34 @@ export class LessonController extends CoreController {
     } catch (e) {
       console.error('[LessonMemory] storage error:', e);
     }
+  }
+
+  // 講師が画面に出すと決めた内容のカード（LLM の出力なので HTML として扱わず、文字として表示する）
+  private addLessonCard(text: string, meaning: string) {
+    const div = document.createElement('div');
+    div.className = 'message assistant lesson-card';
+    const avatar = document.createElement('div');
+    avatar.className = 'message-avatar';
+    avatar.textContent = '📝';
+    const content = document.createElement('div');
+    content.className = 'message-content';
+    const main = document.createElement('span');
+    main.className = 'message-text';
+    main.textContent = text;
+    content.appendChild(main);
+    if (meaning) {
+      const sub = document.createElement('div');
+      sub.className = 'lesson-card-meaning';
+      sub.style.fontSize = '0.85em';
+      sub.style.opacity = '0.75';
+      sub.style.marginTop = '4px';
+      sub.textContent = meaning;
+      content.appendChild(sub);
+    }
+    div.appendChild(avatar);
+    div.appendChild(content);
+    this.els.chatArea.appendChild(div);
+    this.els.chatArea.scrollTop = this.els.chatArea.scrollHeight;
   }
 
   private applyLessonStart(lesson: any) {

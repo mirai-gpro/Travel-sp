@@ -390,7 +390,8 @@ def test_first_lesson_puts_counseling_first(store, db):
     lm.begin_lesson(store, 'u', 'l1', now=db.clock)
     text = lm.build_lesson_memory_context(lm.load_memory_state(store, 'u', 'l1', []))
     assert '今回のレッスンの最初に行うこと（最優先）' in text and 'まだ行っていません' in text
-    assert '今の英語力の確認' in text and '目的と、当面の目標' in text and '暫定のレベル' in text
+    assert '目的と、当面の目標' in text and '英語で短いやり取りをして、今の英語力を確かめる' in text
+    assert '自己申告だけでレベルを決めない' in text and '暫定のレベル' in text
 
 
 def test_counseling_in_progress_continues_without_repeating(store, db):
