@@ -31,7 +31,7 @@ if A2E_SERVICE_URL and not A2E_SERVICE_URL.startswith("http"):
     A2E_SERVICE_URL = f"https://{A2E_SERVICE_URL}"
 A2E_MIN_BUFFER_BYTES = 4800      # 最低バッファサイズ（24kHz 16bit mono × 0.1秒 = 4800bytes）
 A2E_FIRST_FLUSH_BYTES = 4800     # 初回フラッシュ閾値（0.1秒分 = 4800bytes）遅延最小化
-A2E_AUTO_FLUSH_BYTES = 240000    # 2回目以降フラッシュ閾値（5秒分 = 240000bytes）
+A2E_AUTO_FLUSH_BYTES = 24000     # 2回目以降フラッシュ閾値（0.5秒分 = 24000bytes）。2026-12 ユーザー指示: gemini-4-live では句読点フラッシュが効かないため 5秒→0.5秒
 A2E_EXPRESSION_FPS = 30
 
 # stt_stream.py から転記（変更禁止）
@@ -202,12 +202,37 @@ def _get_returning_user_context(preferred_name: str, name_honorific: str) -> str
 以降の会話でも「{full_name}」と呼びかけてください。"""
 
 
+# 英会話レッスン: 画面に表示する内容は講師（LLM）が決める（Live の発話の書き起こしは画面に出さない）
+# 非同期（NON_BLOCKING）: 呼んだ後も講師は話し続けられる。応答は SILENT で返し、追加の発話を起こさない
+SHOW_ON_SCREEN_DECLARATION = types.FunctionDeclaration(
+    name="show_on_screen",
+    behavior=types.Behavior.NON_BLOCKING,
+    description=(
+        "ユーザーの画面に、はっきり読める文字を表示する。あなたの発話は画面では伏せ字になっている。"
+        "新しい表現を教えたら、ユーザーが言ってみた後に必ずこれで表現と日本語の意味を表示する。"
+        "ユーザーが言えなかった表現の正解や、ユーザーが文字で見たいと求めた時にも使う。"
+        "聞き取りの練習中や、ユーザーに言わせる前には、答えになる英文を表示しない。"
+    ),
+    parameters=types.Schema(
+        type="OBJECT",
+        properties={
+            "text": types.Schema(type="STRING", description="画面に表示する英語の表現・文"),
+            "meaning": types.Schema(type="STRING", description="日本語の意味・補足（必要な時だけ）"),
+        },
+        required=["text"],
+    ),
+)
+
+
 # ============================================================
 # レッスンモード用コンテキスト構築
 # ============================================================
 
 def _build_lesson_user_context(user_profile: dict = None) -> str:
     """レッスンモードのユーザーコンテキストを構築"""
+    # 英会話レッスン Phase 1: 長期記憶のコンテキストがあれば、それを使う（固定の挨拶台本は使わない）
+    if user_profile and user_profile.get('lesson_memory_context'):
+        return user_profile['lesson_memory_context']
     if not user_profile:
         return _get_lesson_first_visit_context()
 
@@ -357,6 +382,8 @@ class LiveAPISession:
         self.voice_model = voice_model  # REST TTS用音声モデル名（例: ja-JP-Chirp3-HD-Leda）
         self.live_voice = live_voice    # LiveAPI用音声名（例: Leda）
         self.user_id = user_id  # 長期記憶のプロファイル更新に使用
+        # 英会話レッスン Phase 1: 確定発話の通知先（lesson のみ app 側で設定。None なら何もしない）
+        self.history_listener = None
 
         # 初期あいさつフェーズ（ダミーメッセージのinput_transcriptionを非表示）
         # （仕様書02 セクション4.5.5）
@@ -445,7 +472,8 @@ class LiveAPISession:
         # モードに応じたfunction calling定義
         if self.mode == 'lesson':
             # lessonモードはショップ検索不要、プロファイル更新のみ
-            config["tools"] = [types.Tool(function_declarations=[UPDATE_USER_PROFILE_DECLARATION])]
+            config["tools"] = [types.Tool(function_declarations=[UPDATE_USER_PROFILE_DECLARATION,
+                                                                 SHOW_ON_SCREEN_DECLARATION])]
         else:
             # conciergeモード等はショップ検索 + プロファイル更新
             from new_shop_recommendation import flow_s as _flow_s_decl
@@ -859,6 +887,23 @@ class LiveAPISession:
                         name=fc.name,
                         id=fc.id,
                         response={"result": "プロファイルを更新しました"}
+                    )]
+                )
+            elif fc.name == "show_on_screen" and self.mode == 'lesson':
+                # 英会話レッスン: 講師が選んだ内容だけを画面に表示する
+                args = fc.args or {}
+                text = str(args.get('text') or '').strip()[:500]
+                meaning = str(args.get('meaning') or '').strip()[:500]
+                if text:
+                    self.socketio.emit('lesson_display', {'text': text, 'meaning': meaning},
+                                       room=self.client_sid)
+                    logger.info(f"[LiveAPI] 画面表示: {len(text)}文字")
+                await session.send_tool_response(
+                    function_responses=[types.FunctionResponse(
+                        name=fc.name,
+                        id=fc.id,
+                        response={"result": "表示しました" if text else "表示する文字がありません"},
+                        scheduling=types.FunctionResponseScheduling.SILENT,
                     )]
                 )
             else:
@@ -1746,6 +1791,11 @@ class LiveAPISession:
     def _add_to_history(self, role: str, text: str):
         """会話履歴に追加"""
         self.conversation_history.append({"role": role, "text": text})
+        if self.history_listener is not None:
+            try:
+                self.history_listener(role, text)
+            except Exception as e:
+                logger.error(f"[LiveAPI] 発話の記録通知に失敗: {e}")
         if len(self.conversation_history) > 20:
             self.conversation_history = self.conversation_history[-20:]
 

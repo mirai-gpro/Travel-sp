@@ -105,6 +105,56 @@ except Exception as e:
     logger.warning(f"[LTM] 長期記憶モジュールのインポート失敗: {e}")
     LONG_TERM_MEMORY_ENABLED = False
 
+# 英会話レッスン Phase 1: 専属AI講師の長期記憶（lesson 専用。設計: lesson_memory_DESIGN.md）
+import lesson_memory
+
+
+def _lesson_begin(session, user_info: dict) -> dict:
+    """lesson の /api/session/start で、記憶の所有者確認と論理レッスンの開始を行う。
+    結果は REST セッションに保持し、live_start で記憶の読み込みと発話の記録に使う。"""
+    data = session.get_data()
+    user_id = (user_info or {}).get('user_id')
+    if not (LONG_TERM_MEMORY_ENABLED and lesson_memory.is_valid_id(user_id)):
+        data['lesson'] = {'status': lesson_memory.STATUS_UNAVAILABLE}
+        return {'memory_status': lesson_memory.STATUS_UNAVAILABLE}
+    try:
+        store = lesson_memory.LessonStore()
+        auth = lesson_memory.authorize(store, user_id, (user_info or {}).get('lesson_key'))
+        if auth['status'] == 'denied':
+            logger.warning(f"[LessonMemory] 所有鍵が一致しないため記憶を使わない: user_id={user_id}")
+            data['lesson'] = {'status': lesson_memory.STATUS_DENIED}
+            return {'memory_status': lesson_memory.STATUS_DENIED}
+        begun = lesson_memory.begin_lesson(store, user_id, (user_info or {}).get('lesson_id'))
+        lesson_memory.finalize_in_background(begun['to_finalize'], user_id)
+        data['lesson'] = {'status': 'authorized', 'user_id': user_id, 'lesson_id': begun['lesson_id'],
+                          'pending': begun['to_finalize']}
+        logger.info(f"[LessonMemory] レッスン開始: lesson_id={begun['lesson_id']} new={begun['is_new']} "
+                    f"finalize_previous={len(begun['to_finalize'])}")
+        out = {'memory_status': 'ok', 'lesson_id': begun['lesson_id']}
+        if auth['issued_key']:
+            out['lesson_key'] = auth['issued_key']
+        return out
+    except Exception as e:
+        logger.error(f"[LessonMemory] レッスン開始時の記憶処理に失敗: user_id={user_id} error={e}")
+        data['lesson'] = {'status': lesson_memory.STATUS_ERROR}
+        return {'memory_status': lesson_memory.STATUS_ERROR}
+
+
+def _lesson_memory_context(lesson: dict, profile: dict):
+    """live_start（lesson）で記憶を読み、(取得状況, {user_context} に入れる文章) を返す。"""
+    status = (lesson or {}).get('status')
+    if status == 'authorized':
+        try:
+            state = lesson_memory.load_memory_state(lesson_memory.LessonStore(), lesson['user_id'],
+                                                    lesson['lesson_id'], lesson.get('pending') or [])
+        except Exception as e:
+            logger.error(f"[LessonMemory] 記憶の読み込みに失敗: lesson_id={lesson.get('lesson_id')} error={e}")
+            state = {'status': lesson_memory.STATUS_ERROR}
+    else:
+        state = {'status': status or lesson_memory.STATUS_UNAVAILABLE}
+    return state['status'], lesson_memory.build_lesson_memory_context(
+        state, (profile or {}).get('preferred_name', '') or '', (profile or {}).get('name_honorific', '') or '')
+
 # ========================================
 # Audio2Expression Service 設定
 # ========================================
@@ -257,6 +307,10 @@ def start_session():
             'session_id': session.session_id,
             'initial_message': initial_message
         }
+
+        # 英会話レッスン: 記憶の所有者確認と論理レッスンの開始（lesson のみ）
+        if mode == 'lesson':
+            response_data['lesson'] = _lesson_begin(session, user_info)
 
         # コンシェルジュモードのみ、名前情報を返す
         if mode == 'concierge':
@@ -496,6 +550,31 @@ def finalize_session():
     except Exception as e:
         logger.error(f"[API] 完了処理エラー: {e}")
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/lesson/end', methods=['POST', 'OPTIONS'])
+def lesson_end():
+    """英会話レッスンの終了（モード切替等）。所有者を確認し、メモ作成をバックグラウンドで行う。"""
+    if request.method == 'OPTIONS':
+        return '', 204
+    data = request.get_json(silent=True) or {}
+    user_id, lesson_id, key = data.get('user_id'), data.get('lesson_id'), data.get('lesson_key')
+    if not (lesson_memory.is_valid_id(user_id) and lesson_memory.is_valid_id(lesson_id)):
+        return jsonify({'error': 'user_id と lesson_id が必要です'}), 400
+    if not LONG_TERM_MEMORY_ENABLED:
+        return jsonify({'error': 'lesson memory unavailable'}), 503
+    try:
+        store = lesson_memory.LessonStore()
+        if not lesson_memory.verify_owner(store, user_id, key):
+            return jsonify({'error': 'forbidden'}), 403
+        lesson = store.get_session(lesson_id)
+        if not lesson or lesson.get('user_id') != user_id:
+            return jsonify({'error': 'not found'}), 404
+    except Exception as e:
+        logger.error(f"[LessonMemory] レッスン終了の受付に失敗: lesson_id={lesson_id} error={e}")
+        return jsonify({'error': 'lesson memory error'}), 503
+    lesson_memory.finalize_in_background([lesson_id], user_id)
+    return jsonify({'accepted': True, 'lesson_id': lesson_id}), 202
 
 
 @app.route('/api/cancel', methods=['POST', 'OPTIONS'])
@@ -841,6 +920,8 @@ def handle_live_start(data):
     # セッションからユーザープロファイル・user_idを取得
     user_profile = None
     user_id = None
+    lesson_memory_status = lesson_memory.STATUS_UNAVAILABLE   # lesson のみ使用
+    lesson_recording_id = None                                 # lesson のみ: 発話を記録する論理レッスン
     if session_id:
         try:
             session = SupportSession(session_id)
@@ -857,9 +938,21 @@ def handle_live_start(data):
                 # ★ アバター毎の講師名（フロントエンドから受信）
                 if teacher_name:
                     user_profile['lesson_teacher_name'] = teacher_name
+                if mode == 'lesson':
+                    lesson_state = session_data.get('lesson') or {}
+                    lesson_memory_status, user_profile['lesson_memory_context'] = \
+                        _lesson_memory_context(lesson_state, profile)
+                    if lesson_state.get('status') == 'authorized':
+                        lesson_recording_id = lesson_state['lesson_id']
                 logger.info(f"[LiveAPI] ユーザープロファイル取得: first_visit={is_first_visit}, name={profile.get('preferred_name', '')}, teacher={teacher_name}")
         except Exception as e:
             logger.warning(f"[LiveAPI] プロファイル取得エラー: {e}")
+
+    if mode == 'lesson' and user_profile is None:
+        # REST セッションが見つからない場合も、固定の挨拶台本ではなく「記憶を使えない」ことを伝える
+        user_profile = {'lesson_memory_context': _lesson_memory_context({}, {})[1]}
+        if teacher_name:
+            user_profile['lesson_teacher_name'] = teacher_name
 
     from new_shop_recommendation import flow_s as _flow_s_prompt
     if mode == 'concierge' and _flow_s_prompt.enabled() and language in _concierge_v11():
@@ -921,6 +1014,14 @@ def handle_live_start(data):
         live_session.session_count = 1  # 初回扱いにしない
     else:
         greeted_client_sids.add(client_sid)
+
+    # 英会話レッスン: 確定発話を論理レッスン単位で記録する（再接続用履歴の上限・再送は変更しない）
+    if mode == 'lesson':
+        if lesson_recording_id:
+            _recorder = lesson_memory.get_recorder()
+            live_session.history_listener = (
+                lambda role, text, _lid=lesson_recording_id: _recorder.append(_lid, role, text))
+        emit('lesson_memory_status', {'status': lesson_memory_status})
 
     active_live_sessions[client_sid] = live_session
 
