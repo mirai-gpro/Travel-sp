@@ -135,3 +135,65 @@ def test_history_listener_receives_confirmed_turns_without_changing_history_limi
 def test_lesson_without_memory_context_keeps_existing_behavior():
     ctx = lah._build_lesson_user_context({'is_first_visit': True, 'lesson_teacher_name': 'Lisa'})
     assert "I'm Lisa" in ctx                                             # 記憶コンテキストが無い場合は従来の分岐
+
+
+# ---------------------------------------------------------------- 画面表示は講師（LLM）が決める（show_on_screen）
+class _FakeSocketIO:
+    def __init__(self):
+        self.events = []
+
+    def emit(self, event, data=None, room=None, **kw):
+        self.events.append((event, data, room))
+
+
+class _FakeLive:
+    def __init__(self):
+        self.responses = []
+
+    async def send_tool_response(self, function_responses):
+        self.responses.extend(function_responses)
+
+
+def _lesson_session(mode='lesson'):
+    s = lah.LiveAPISession.__new__(lah.LiveAPISession)
+    s.mode, s.client_sid, s.socketio = mode, 'sid-1', _FakeSocketIO()
+    return s
+
+
+def _call(s, name, args):
+    import asyncio
+    from types import SimpleNamespace as NS
+    live = _FakeLive()
+    asyncio.run(s._handle_tool_call(NS(function_calls=[NS(name=name, args=args, id='c1')]), live))
+    return live
+
+
+def test_show_on_screen_is_only_in_lesson_tools():
+    s = lah.LiveAPISession.__new__(lah.LiveAPISession)
+    s.system_prompt, s.conversation_history, s.language, s.voice_model, s.live_voice = 'x', [], 'ja', '', ''
+    s.mode = 'lesson'
+    names = [d.name for d in s._build_config()['tools'][0].function_declarations]
+    assert names == ['update_user_profile', 'show_on_screen']
+    assert lah.SHOW_ON_SCREEN_DECLARATION.behavior == lah.types.Behavior.NON_BLOCKING
+    s.mode = 'concierge'
+    assert 'show_on_screen' not in [d.name for d in s._build_config()['tools'][0].function_declarations]
+
+
+def test_show_on_screen_emits_card_and_silent_response():
+    s = _lesson_session()
+    live = _call(s, 'show_on_screen', {'text': 'breach of contract', 'meaning': '契約違反'})
+    assert s.socketio.events == [('lesson_display', {'text': 'breach of contract', 'meaning': '契約違反'}, 'sid-1')]
+    r = live.responses[0]
+    assert r.name == 'show_on_screen' and r.scheduling == lah.types.FunctionResponseScheduling.SILENT
+
+
+def test_show_on_screen_without_text_shows_nothing_but_still_responds():
+    s = _lesson_session()
+    live = _call(s, 'show_on_screen', {'text': '  '})
+    assert s.socketio.events == [] and len(live.responses) == 1
+
+
+def test_show_on_screen_ignored_outside_lesson():
+    s = _lesson_session(mode='concierge')
+    live = _call(s, 'show_on_screen', {'text': 'x'})
+    assert s.socketio.events == [] and live.responses == []
