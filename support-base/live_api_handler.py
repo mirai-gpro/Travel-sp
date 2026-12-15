@@ -31,7 +31,7 @@ if A2E_SERVICE_URL and not A2E_SERVICE_URL.startswith("http"):
     A2E_SERVICE_URL = f"https://{A2E_SERVICE_URL}"
 A2E_MIN_BUFFER_BYTES = 4800      # 最低バッファサイズ（24kHz 16bit mono × 0.1秒 = 4800bytes）
 A2E_FIRST_FLUSH_BYTES = 4800     # 初回フラッシュ閾値（0.1秒分 = 4800bytes）遅延最小化
-A2E_AUTO_FLUSH_BYTES = 240000    # 2回目以降フラッシュ閾値（5秒分 = 240000bytes）
+A2E_AUTO_FLUSH_BYTES = 24000     # 2回目以降フラッシュ閾値（0.5秒分 = 24000bytes）。2026-12 ユーザー指示: gemini-4-live では句読点フラッシュが効かないため 5秒→0.5秒
 A2E_EXPRESSION_FPS = 30
 
 # stt_stream.py から転記（変更禁止）
