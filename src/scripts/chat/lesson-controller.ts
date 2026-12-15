@@ -173,7 +173,8 @@ export class LessonController extends CoreController {
       if (!this.isLiveMode) return;
       if (!data?.text) return;
       this.aiTranscriptBuffer += data.text;
-      if (this.showGreetingTranscript) this.renderGreetingTranscript();
+      // 最初の発話は伏せずに表示、それ以降は伏せ字（タップで表示）
+      this.renderAiTranscript(!this.showGreetingTranscript);
     });
     this.socket.on('lesson_display', (data: any) => {
       if (!data?.text) return;
@@ -277,12 +278,25 @@ export class LessonController extends CoreController {
 
   private showGreetingTranscript = false;
 
-  // 冒頭のあいさつの書き起こし（core の表示と同じ要素・クラス。turn_complete で core が確定する）。文字として描画する
-  private renderGreetingTranscript() {
+  // 講師の発話の書き起こし（core の表示と同じ要素・クラス。turn_complete で core が確定する）。文字として描画する
+  // masked: 伏せ字（ぼかし）で表示し、タップした時だけ読めるようにする（聞き取りの練習のため）
+  private renderAiTranscript(masked: boolean) {
     let el = this.els.chatArea.querySelector('.message.assistant.live-streaming') as HTMLElement | null;
     if (!el) {
       el = document.createElement('div');
       el.className = 'message assistant live-streaming';
+      if (masked) {
+        el.classList.add('lesson-masked');
+        el.style.cursor = 'pointer';
+        el.title = 'タップで表示';
+        el.addEventListener('click', () => {
+          el!.classList.remove('lesson-masked');
+          const t = el!.querySelector('.message-text') as HTMLElement | null;
+          if (t) { t.style.filter = ''; t.style.userSelect = ''; }
+          const hint = el!.querySelector('.lesson-mask-hint');
+          if (hint) hint.remove();
+        });
+      }
       const avatar = document.createElement('div');
       avatar.className = 'message-avatar';
       avatar.textContent = '🍽';
@@ -291,6 +305,17 @@ export class LessonController extends CoreController {
       const text = document.createElement('span');
       text.className = 'message-text';
       content.appendChild(text);
+      if (masked) {
+        text.style.filter = 'blur(6px)';
+        text.style.userSelect = 'none';
+        const hint = document.createElement('div');
+        hint.className = 'lesson-mask-hint';
+        hint.style.fontSize = '0.75em';
+        hint.style.opacity = '0.6';
+        hint.style.marginTop = '2px';
+        hint.textContent = 'タップで表示';
+        content.appendChild(hint);
+      }
       el.appendChild(avatar);
       el.appendChild(content);
       this.els.chatArea.appendChild(el);
