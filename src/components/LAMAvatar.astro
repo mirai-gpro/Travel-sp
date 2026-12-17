@@ -131,6 +131,14 @@ const {
   import { getUikaExprPath } from '../scripts/chat/uika-133k-mode';
   import { isA2ETraceMode } from '../scripts/chat/a2e-replay';
 
+  // 起動高速化 A の計測ログ（表示・動作は変えない）: SW がアバター ZIP を cache / network の
+  // どちらから返したか、時間・バイト数・保存の成否を出す（src/pwa/avatar-zip-cache-sw.template.js）
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
+      if (e.data?.type === 'AVATAR_ZIP_CACHE') console.log('[AvatarZipCache]', JSON.stringify(e.data));
+    });
+  }
+
   /**
    * LAMAvatarController - LAMAvatar コンポーネントの制御クラス
    *
@@ -227,12 +235,26 @@ const {
         );
       }
       try {
+        const tInit0 = performance.now();
+        const modelUrl = uika133k
+          ? '/avatar/uika-gakki-133k.zip'
+          : (config.modelUrl || '/avatar/meruru.zip');
         await this.lamManager.initialize({
           containerElement: this.containerEl,
-          modelUrl: uika133k
-            ? '/avatar/uika-gakki-133k.zip'
-            : (config.modelUrl || '/avatar/meruru.zip'),
+          modelUrl,
         });
+        try {
+          const rt = performance.getEntriesByName(new URL(modelUrl, location.href).href, 'resource')
+            .pop() as PerformanceResourceTiming | undefined;
+          console.log('[StartupTiming] avatar_init', JSON.stringify({
+            init_ms: Math.round(performance.now() - tInit0),
+            done_at_ms: Math.round(performance.now()),
+            zip_fetch_ms: rt ? Math.round(rt.responseEnd - rt.startTime) : null,
+            zip_transfer_bytes: rt ? rt.transferSize : null,
+            zip_encoded_bytes: rt ? rt.encodedBodySize : null,
+            sw_controlled: !!navigator.serviceWorker?.controller,
+          }));
+        } catch (e) { /* 計測ログのみ */ }
 
         // UIKA 133K のときだけ、renderer と初期 morph warm-up の完了を待つ。
         // 通常 LAM はこの wait を通らない。

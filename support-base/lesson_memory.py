@@ -79,6 +79,22 @@ def is_valid_id(value: Any, max_len: int = 128) -> bool:
 # ============================================================
 # Supabase アクセス（既存の long_term_memory.get_supabase_client を流用）
 # ============================================================
+class _CountingClient:
+    """Supabase クライアントをそのまま使い、呼び出し回数（table / rpc 1回 = 1往復）だけを数える。"""
+
+    def __init__(self, client):
+        self._client = client
+        self.calls = 0
+
+    def table(self, name):
+        self.calls += 1
+        return self._client.table(name)
+
+    def rpc(self, *args, **kwargs):
+        self.calls += 1
+        return self._client.rpc(*args, **kwargs)
+
+
 class LessonStore:
     """lesson 専用テーブルの読み書き。client はテストで差し替えられる。"""
 
@@ -86,7 +102,12 @@ class LessonStore:
         if client is None:
             from long_term_memory import get_supabase_client
             client = get_supabase_client()
-        self.client = client
+        self.client = _CountingClient(client)
+
+    @property
+    def calls(self) -> int:
+        """このインスタンスが行った Supabase 呼び出しの回数（起動時間の計測ログ用）。"""
+        return self.client.calls
 
     # ---- プロフィール
     def get_profile(self, user_id: str) -> Optional[Dict[str, Any]]:
