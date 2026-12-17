@@ -192,7 +192,12 @@ allowed_origins = [
     "https://gourmet-sp3.vercel.app",
     "https://travel-sp.vercel.app",
     "https://travel-sp-git-preview-live38-mirais-projects-87257550.vercel.app",  # 検証用プレビュー専用（本番に merge しない）
-    "http://localhost:4321"
+    "http://localhost:4321",
+    # 起動高速化 A・C 検証用プレビュー専用（本番に merge しない）
+    "https://travel-sp-git-preview-st-b0-mirais-projects-87257550.vercel.app",
+    "https://travel-sp-git-preview-st-bc-mirais-projects-87257550.vercel.app",
+    "https://travel-sp-git-preview-st-a0-mirais-projects-87257550.vercel.app",
+    "https://travel-sp-git-preview-st-ac-mirais-projects-87257550.vercel.app",
 ]
 
 # SocketIO初期化 (cors_allowed_originsを明示的に指定)
