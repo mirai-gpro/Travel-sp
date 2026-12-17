@@ -21,10 +21,64 @@ import live_api_handler as lah  # noqa: E402
 from test_lesson_memory import FakeDB  # noqa: E402
 
 
+class _RpcResult:
+    def __init__(self, fn):
+        self.fn = fn
+
+    def execute(self):
+        from test_lesson_memory import _Res
+        return _Res(self.fn())
+
+
+def _fake_startup_rpc(fake):
+    """lesson_begin / lesson_load_context（002_lesson_startup_rpc.sql）を、従来の逐次処理で模した偽物。
+    SQL と従来処理が同じ結果になることは tests/test_lesson_startup_rpc_pg.py で実 PostgreSQL を使って確かめる。"""
+    plain = object.__new__(lm.LessonStore)
+    plain.client = fake
+    orig_rpc = fake.rpc
+
+    def begin(p):
+        prof = plain.get_profile(p['p_user_id'])
+        if prof is None:
+            plain.create_profile(p['p_user_id'], p['p_new_key_hash'])
+            status = 'new'
+        elif p['p_key_hash'] and p['p_key_hash'] == prof['access_key_hash']:
+            status = 'ok'
+        else:
+            return {'status': 'denied'}
+        orig_new_id = lm.new_lesson_id
+        lm.new_lesson_id = lambda: p['p_new_lesson_id']
+        try:
+            b = lm.begin_lesson(plain, p['p_user_id'], p['p_requested_lesson_id'])
+        finally:
+            lm.new_lesson_id = orig_new_id
+        return {'status': status, 'lesson_id': b['lesson_id'], 'is_new': b['is_new'],
+                'to_finalize': b['to_finalize']}
+
+    def load(p):
+        st = lm.load_memory_state(plain, p['p_user_id'], p['p_lesson_id'], p['p_pending_ids'])
+        prof = dict(st['profile']) if st['profile'] else None
+        if prof:
+            prof.pop('access_key_hash', None)
+        return {'profile': prof, 'notes': st['notes'], 'total_notes': st['total_notes'],
+                'current_turns': st['current_turns'], 'pending': st['pending']}
+
+    def rpc(name, params):
+        if fake.fail and name in ('lesson_begin', 'lesson_load_context'):
+            raise RuntimeError('db down')
+        if name == 'lesson_begin':
+            return _RpcResult(lambda: begin(params))
+        if name == 'lesson_load_context':
+            return _RpcResult(lambda: load(params))
+        return orig_rpc(name, params)
+    fake.rpc = rpc
+
+
 @pytest.fixture
 def db(monkeypatch):
     fake = FakeDB()
-    monkeypatch.setattr(lm.LessonStore, '__init__', lambda self, client=None: setattr(self, 'client', fake))
+    _fake_startup_rpc(fake)
+    monkeypatch.setattr(lm.LessonStore, '__init__', lambda self, client=None: setattr(self, 'client', lm._CountingClient(fake)))
     monkeypatch.setattr(app_mod, 'LONG_TERM_MEMORY_ENABLED', True)
     # 共通プロフィール（user_profiles）は既存の LongTermMemory 経由。ここでは「未登録」にする
     monkeypatch.setattr(app_mod.lesson_memory, 'finalize_in_background',
@@ -109,6 +163,22 @@ def test_lesson_memory_context_goes_into_live_prompt(client, db):
     }, system_prompts={'lesson': {'ja': 'あなたの名前は{teacher_name}。\n{user_context}\n本文'}}, language='ja')
     assert 'あなたの名前はLisa' in prompt and 'イタリア旅行のために英語を話したい' in prompt
     assert '{user_context}' not in prompt and 'Welcome back' not in prompt
+
+
+def test_startup_uses_one_db_call_each(client, db, caplog):
+    """起動高速化 C: /api/session/start と live_start の記憶処理は、それぞれ Supabase 1回の呼び出し。"""
+    import logging
+    caplog.set_level(logging.INFO)
+    first = _start(client, 'user_a', lesson_id='lesson_1')
+    key = first['lesson']['lesson_key']
+    _start(client, 'user_a', lesson_id='lesson_1', key=key)
+    begins = [r.getMessage() for r in caplog.records if '[StartupTiming] lesson_begin' in r.getMessage()]
+    assert len(begins) == 2 and all('db_calls=1' in m for m in begins)
+    sess = app_mod.SupportSession(first['session_id']).get_data()
+    caplog.clear()
+    status, _ = app_mod._lesson_memory_context(sess['lesson'], {})
+    loads = [r.getMessage() for r in caplog.records if '[StartupTiming] lesson_load_context' in r.getMessage()]
+    assert status == 'empty' and len(loads) == 1 and 'db_calls=1' in loads[0]
 
 
 def test_lesson_context_reports_error_when_db_down(client, db):

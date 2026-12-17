@@ -79,6 +79,22 @@ def is_valid_id(value: Any, max_len: int = 128) -> bool:
 # ============================================================
 # Supabase アクセス（既存の long_term_memory.get_supabase_client を流用）
 # ============================================================
+class _CountingClient:
+    """Supabase クライアントをそのまま使い、呼び出し回数（table / rpc 1回 = 1往復）だけを数える。"""
+
+    def __init__(self, client):
+        self._client = client
+        self.calls = 0
+
+    def table(self, name):
+        self.calls += 1
+        return self._client.table(name)
+
+    def rpc(self, *args, **kwargs):
+        self.calls += 1
+        return self._client.rpc(*args, **kwargs)
+
+
 class LessonStore:
     """lesson 専用テーブルの読み書き。client はテストで差し替えられる。"""
 
@@ -86,7 +102,12 @@ class LessonStore:
         if client is None:
             from long_term_memory import get_supabase_client
             client = get_supabase_client()
-        self.client = client
+        self.client = _CountingClient(client)
+
+    @property
+    def calls(self) -> int:
+        """このインスタンスが行った Supabase 呼び出しの回数（起動時間の計測ログ用）。"""
+        return self.client.calls
 
     # ---- プロフィール
     def get_profile(self, user_id: str) -> Optional[Dict[str, Any]]:
@@ -158,6 +179,30 @@ class LessonStore:
         res = (self.client.table('lesson_notes').select('id', count='exact')
                .eq('user_id', user_id).limit(1).execute())
         return int(res.count or 0)
+
+    # ---- 起動時の一括処理（002_lesson_startup_rpc.sql。起動高速化 C）
+    def begin_rpc(self, user_id: str, key_hash: Optional[str], new_key_hash: str,
+                  requested_lesson_id: Optional[str], new_lesson_id_: str) -> Dict[str, Any]:
+        res = self.client.rpc('lesson_begin', {
+            'p_user_id': user_id, 'p_key_hash': key_hash, 'p_new_key_hash': new_key_hash,
+            'p_requested_lesson_id': requested_lesson_id, 'p_new_lesson_id': new_lesson_id_,
+            'p_idle_seconds': int(IDLE_NEW_LESSON.total_seconds()),
+            'p_max_attempts': MAX_FINALIZE_ATTEMPTS,
+        }).execute()
+        if not isinstance(res.data, dict) or res.data.get('status') not in ('ok', 'new', 'denied'):
+            raise LessonMemoryError('lesson_begin_invalid_response')
+        return res.data
+
+    def load_context_rpc(self, user_id: str, lesson_id: str,
+                         pending_lesson_ids: List[str]) -> Dict[str, Any]:
+        res = self.client.rpc('lesson_load_context', {
+            'p_user_id': user_id, 'p_lesson_id': lesson_id,
+            'p_pending_ids': list(pending_lesson_ids or []),
+            'p_notes_limit': NOTES_IN_CONTEXT, 'p_pending_turns': PENDING_EXCERPT_TURNS,
+        }).execute()
+        if not isinstance(res.data, dict):
+            raise LessonMemoryError('lesson_load_context_invalid_response')
+        return res.data
 
     def finalize(self, lesson_id: str, user_id: str, note: str,
                  profile_update: Optional[Dict[str, Any]], expected_revision: int):
@@ -240,6 +285,27 @@ def begin_lesson(store: LessonStore, user_id: str, requested_lesson_id: Optional
     lesson_id = requested_lesson_id if (is_valid_id(requested_lesson_id) and current is None) else new_lesson_id()
     store.create_session(lesson_id, user_id)
     return {'lesson_id': lesson_id, 'is_new': True, 'to_finalize': to_finalize}
+
+
+def authorize_and_begin(store: LessonStore, user_id: str, key: Optional[str],
+                        requested_lesson_id: Optional[str]) -> Dict[str, Any]:
+    """
+    authorize + begin_lesson を DB 側の1回の呼び出し（lesson_begin）で行う。判定は両関数と同じ。
+    戻り値: {'status': 'ok'|'new'|'denied', 'issued_key': str|None,
+             'lesson_id': str, 'is_new': bool, 'to_finalize': [lesson_id, ...]}（denied のときは status のみ）
+    DB 障害は例外のまま呼び出し側へ返す。
+    """
+    issued = secrets.token_urlsafe(32)
+    res = store.begin_rpc(user_id, hash_key(key) if key else None, hash_key(issued),
+                          requested_lesson_id if is_valid_id(requested_lesson_id) else None,
+                          new_lesson_id())
+    if res['status'] == 'denied':
+        return {'status': 'denied', 'issued_key': None}
+    if not is_valid_id(res.get('lesson_id')) or not isinstance(res.get('to_finalize'), list):
+        raise LessonMemoryError('lesson_begin_invalid_response')
+    return {'status': res['status'], 'issued_key': issued if res['status'] == 'new' else None,
+            'lesson_id': res['lesson_id'], 'is_new': bool(res.get('is_new')),
+            'to_finalize': list(res['to_finalize'])}
 
 
 # ============================================================
@@ -489,6 +555,25 @@ def load_memory_state(store: LessonStore, user_id: str, lesson_id: str,
         turns = store.get_turns(lid)
         if any(t.get('role') == 'user' for t in turns):
             pending.append(turns[-PENDING_EXCERPT_TURNS:])
+    return _memory_state(profile, notes, total, current_turns, pending)
+
+
+def load_memory_state_rpc(store: LessonStore, user_id: str, lesson_id: str,
+                          pending_lesson_ids: List[str]) -> Dict[str, Any]:
+    """load_memory_state と同じ内容を DB 側の1回の呼び出し（lesson_load_context）で読む。
+    1つのスナップショットで読むので、終了処理中の前回分（発話）と保存済みメモが混ざらない。
+    失敗は例外のまま返す（呼び出し側で STATUS_ERROR にする）。"""
+    res = store.load_context_rpc(user_id, lesson_id, pending_lesson_ids)
+    notes = res.get('notes')
+    current_turns = res.get('current_turns')
+    pending = res.get('pending')
+    if not (isinstance(notes, list) and isinstance(current_turns, list) and isinstance(pending, list)):
+        raise LessonMemoryError('lesson_load_context_invalid_response')
+    return _memory_state(res.get('profile'), notes, int(res.get('total_notes') or 0) if notes else 0,
+                         current_turns, pending)
+
+
+def _memory_state(profile, notes, total, current_turns, pending) -> Dict[str, Any]:
     has_history = bool(notes) or bool(pending) or (
         profile and (profile.get('level') or profile.get('learning_goal') or profile.get('learning_plan')
                      or profile.get('profile_note')

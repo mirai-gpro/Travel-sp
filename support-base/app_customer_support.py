@@ -117,24 +117,33 @@ def _lesson_begin(session, user_info: dict) -> dict:
     if not (LONG_TERM_MEMORY_ENABLED and lesson_memory.is_valid_id(user_id)):
         data['lesson'] = {'status': lesson_memory.STATUS_UNAVAILABLE}
         return {'memory_status': lesson_memory.STATUS_UNAVAILABLE}
+    t0 = time.perf_counter()
+    store = None
     try:
         store = lesson_memory.LessonStore()
-        auth = lesson_memory.authorize(store, user_id, (user_info or {}).get('lesson_key'))
-        if auth['status'] == 'denied':
+        # 所有鍵の確認と論理レッスンの開始を DB 側の1回の呼び出しで行う（002_lesson_startup_rpc.sql）
+        begun = lesson_memory.authorize_and_begin(store, user_id, (user_info or {}).get('lesson_key'),
+                                                  (user_info or {}).get('lesson_id'))
+        if begun['status'] == 'denied':
+            logger.info(f"[StartupTiming] lesson_begin ms={(time.perf_counter() - t0) * 1000:.0f} "
+                        f"db_calls={getattr(store, 'calls', '?')} denied")
             logger.warning(f"[LessonMemory] 所有鍵が一致しないため記憶を使わない: user_id={user_id}")
             data['lesson'] = {'status': lesson_memory.STATUS_DENIED}
             return {'memory_status': lesson_memory.STATUS_DENIED}
-        begun = lesson_memory.begin_lesson(store, user_id, (user_info or {}).get('lesson_id'))
+        logger.info(f"[StartupTiming] lesson_begin ms={(time.perf_counter() - t0) * 1000:.0f} "
+                    f"db_calls={getattr(store, 'calls', '?')}")
         lesson_memory.finalize_in_background(begun['to_finalize'], user_id)
         data['lesson'] = {'status': 'authorized', 'user_id': user_id, 'lesson_id': begun['lesson_id'],
                           'pending': begun['to_finalize']}
         logger.info(f"[LessonMemory] レッスン開始: lesson_id={begun['lesson_id']} new={begun['is_new']} "
                     f"finalize_previous={len(begun['to_finalize'])}")
         out = {'memory_status': 'ok', 'lesson_id': begun['lesson_id']}
-        if auth['issued_key']:
-            out['lesson_key'] = auth['issued_key']
+        if begun['issued_key']:
+            out['lesson_key'] = begun['issued_key']
         return out
     except Exception as e:
+        logger.info(f"[StartupTiming] lesson_begin ms={(time.perf_counter() - t0) * 1000:.0f} "
+                    f"db_calls={getattr(store, 'calls', '?')} failed")
         logger.error(f"[LessonMemory] レッスン開始時の記憶処理に失敗: user_id={user_id} error={e}")
         data['lesson'] = {'status': lesson_memory.STATUS_ERROR}
         return {'memory_status': lesson_memory.STATUS_ERROR}
@@ -144,12 +153,17 @@ def _lesson_memory_context(lesson: dict, profile: dict):
     """live_start（lesson）で記憶を読み、(取得状況, {user_context} に入れる文章) を返す。"""
     status = (lesson or {}).get('status')
     if status == 'authorized':
+        t0 = time.perf_counter()
+        store = None
         try:
-            state = lesson_memory.load_memory_state(lesson_memory.LessonStore(), lesson['user_id'],
-                                                    lesson['lesson_id'], lesson.get('pending') or [])
+            store = lesson_memory.LessonStore()
+            state = lesson_memory.load_memory_state_rpc(store, lesson['user_id'],
+                                                        lesson['lesson_id'], lesson.get('pending') or [])
         except Exception as e:
             logger.error(f"[LessonMemory] 記憶の読み込みに失敗: lesson_id={lesson.get('lesson_id')} error={e}")
             state = {'status': lesson_memory.STATUS_ERROR}
+        logger.info(f"[StartupTiming] lesson_load_context ms={(time.perf_counter() - t0) * 1000:.0f} "
+                    f"db_calls={getattr(store, 'calls', '?')} status={state['status']}")
     else:
         state = {'status': status or lesson_memory.STATUS_UNAVAILABLE}
     return state['status'], lesson_memory.build_lesson_memory_context(
@@ -280,6 +294,7 @@ def start_session():
     if request.method == 'OPTIONS':
         return '', 204
 
+    t_start = time.perf_counter()
     try:
         data = request.json or {}
         user_info = data.get('user_info', {})
@@ -323,6 +338,7 @@ def start_session():
                 }
                 logger.info(f"[API] user_profile を返却: {response_data['user_profile']}")
 
+        logger.info(f"[StartupTiming] session_start mode={mode} ms={(time.perf_counter() - t_start) * 1000:.0f}")
         return jsonify(response_data)
 
     except Exception as e:
@@ -902,6 +918,7 @@ greeted_client_sids = set()  # 挨拶済みのclient_sid
 @socketio.on('live_start')
 def handle_live_start(data):
     """LiveAPIセッション開始"""
+    t_start = time.perf_counter()
     client_sid = request.sid
     session_id = data.get('session_id')
     mode = data.get('mode', 'chat')
@@ -1044,6 +1061,7 @@ def handle_live_start(data):
     thread.start()
 
     emit('live_ready', {'status': 'connected'})
+    logger.info(f"[StartupTiming] live_start mode={mode} ms={(time.perf_counter() - t_start) * 1000:.0f}")
 
     # ★ 挨拶済みの場合、greeting_doneも即座にemit（§5.3 ソフトリロード対応）
     if client_sid in greeted_client_sids:
