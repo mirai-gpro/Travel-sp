@@ -123,6 +123,7 @@ export class LessonController extends CoreController {
       // 1. REST APIでsession_id取得（user_id付き）
       const userId = this.getUserId();
 
+      const tStart0 = performance.now();
       const res = await fetch(`${this.apiBase}/api/session/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -138,6 +139,10 @@ export class LessonController extends CoreController {
         })
       });
       const data = await res.json();
+      // 起動高速化の計測ログ（動作は変えない）
+      console.log('[StartupTiming] session_start', JSON.stringify({
+        ms: Math.round(performance.now() - tStart0), done_at_ms: Math.round(performance.now()),
+        memory_status: data?.lesson?.memory_status }));
       this.sessionId = data.session_id;
       this.applyLessonStart(data.lesson);
 
@@ -179,7 +184,10 @@ export class LessonController extends CoreController {
     // 例外: Live の接続ごとに、講師の最初の発話（あいさつ・再開の一言）だけは書き起こしを表示する。
     // 起動時はソフトリセットが2回走り、2回目の接続ではあいさつが省かれて greeting_done が先に届くため、
     // 終わりの合図は greeting_done ではなく、最初の turn_complete にする。
-    this.socket.on('live_ready', () => { this.showGreetingTranscript = true; });
+    this.socket.on('live_ready', () => {
+      this.showGreetingTranscript = true;
+      console.log('[StartupTiming] live_ready', JSON.stringify({ at_ms: Math.round(performance.now()) }));
+    });
     this.socket.on('turn_complete', () => { this.showGreetingTranscript = false; });
     this.socket.off('ai_transcript');
     this.socket.on('ai_transcript', (data: any) => {
