@@ -122,55 +122,6 @@ const {
   const mode = window.location.pathname.includes('concierge') ? 'concierge' : 'lesson';
   const storedUrl = localStorage.getItem('selectedAvatarUrl_' + mode);
   window.__lamAvatarConfig = { modelUrl: storedUrl || modelUrl };
-
-  // ===== [FULL133 startup PoC] 比較用（?pocStartup=A|B|C|D、?pocTrace=1）。指定が無ければ何もしない =====
-  //   A: 現行のまま  B: 選択中 ZIP の先読み  C: buildModelTexture の TypedArray 版  D: B + C + 完成後の一括表示
-  //   先読みは ZIP の取得（ネットワーク）だけを早める。アバターの初期化の開始（linkLamAvatar）は変えない
-  (function () {
-    var q;
-    try { q = new URLSearchParams(location.search); } catch (e) { return; }
-    if (q.get('pocTrace') === '1') window.__FULL133_POC_TRACE = true;
-    var poc = (q.get('pocStartup') || '').toUpperCase();
-    if (!/^[ABCD]$/.test(poc)) return;
-    window.__FULL133_POC_MODE = poc;
-    var mark = function (n) { if (window.__FULL133_POC_TRACE) performance.mark(n); };
-    mark('poc:mode:' + poc);
-    if (poc === 'C' || poc === 'D') window.__FULL133_POC_OPT_BUILD = true;
-    if (poc !== 'B' && poc !== 'D') return;
-    var url = new URL(window.__lamAvatarConfig.modelUrl, location.href).href;
-    var CACHE_NAME = 'full133-zip-poc-v1';
-    mark('poc:prefetch:start');
-    // 端末への保存は Cache API（ETag つき）。毎回 If-None-Match で確かめ、304 のときだけ保存分を使う
-    // （ZIP が更新されて ETag が変われば 200 で取り直し、保存分を置き換える）。HTTP キャッシュは使わない（no-store）
-    var p = (async function () {
-      var cache = null, cached = null;
-      try { cache = await caches.open(CACHE_NAME); cached = await cache.match(url); } catch (e) { cache = null; cached = null; }
-      var headers = {};
-      var etag = cached ? cached.headers.get('ETag') : null;
-      if (etag) headers['If-None-Match'] = etag;
-      var res = await fetch(url, { cache: 'no-store', headers: headers });
-      if (res.status === 304 && cached) {
-        mark('poc:prefetch:304');
-        var b = await cached.arrayBuffer();
-        mark('poc:prefetch:done');
-        return b;
-      }
-      if (!res.ok) throw new Error('[FULL133 PoC] ZIP の先読みに失敗: HTTP ' + res.status);
-      var buf = await res.arrayBuffer();
-      mark('poc:prefetch:200');
-      if (cache) {
-        var et = res.headers.get('ETag') || '';
-        cache.put(url, new Response(buf.slice(0), { headers: { 'ETag': et, 'Content-Type': 'application/zip' } }))
-          .then(function () { mark('poc:prefetch:stored'); }, function () { mark('poc:prefetch:store-failed'); });
-      }
-      mark('poc:prefetch:done');
-      return buf;
-    })();
-    // renderer（getInstance）は同じ URL のときだけこの Promise を使う。別の URL なら従来どおり自分で取得する
-    window.__FULL133_ZIP_PREFETCH = function (path) {
-      try { return new URL(path, location.href).href === url ? p : null; } catch (e) { return null; }
-    };
-  })();
 </script>
 
 <script>
@@ -179,6 +130,14 @@ const {
   import type { LiveAudioManager, ExpressionFrame } from '../scripts/chat/live-audio-manager';
   import { getUikaExprPath } from '../scripts/chat/uika-133k-mode';
   import { isA2ETraceMode } from '../scripts/chat/a2e-replay';
+
+  // 起動高速化 A の計測ログ（表示・動作は変えない）: SW がアバター ZIP を cache / network の
+  // どちらから返したか、時間・バイト数・保存の成否を出す（src/pwa/avatar-zip-cache-sw.template.js）
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
+      if (e.data?.type === 'AVATAR_ZIP_CACHE') console.log('[AvatarZipCache]', JSON.stringify(e.data));
+    });
+  }
 
   /**
    * LAMAvatarController - LAMAvatar コンポーネントの制御クラス
@@ -211,30 +170,6 @@ const {
      */
     async initialize(liveAudioManager: LiveAudioManager): Promise<void> {
       if (this.isInitialized) return;
-
-      console.log(`[AVATAR] initialization_start t=${performance.now().toFixed(1)}ms`);
-
-      // ★ FIRST_VALID_FRAME_RENDERED を上位 controller へ中継する（Phase 3）。
-      //   signal の判定責務は Avatar subsystem（LAMWebSocketManager）側にあり、
-      //   ここは受け取って通知するだけ。Greeting / live_connected / A2E とは
-      //   結合しない（結合は Phase 4）。
-      this.lamManager.onFirstValidFrame((info) => {
-        document.dispatchEvent(new CustomEvent('avatar:first-valid-frame', {
-          detail: info,
-        }));
-      });
-
-      // ★ AVATAR_VISIBLE（Phase 4-A）。
-      //   FIRST_VALID_FRAME_RENDERED が実際の render/presentation を通過した後に届く。
-      //   AVATAR_VISIBLE だけが Greeting gate の Avatar 側条件になる。
-      this.lamManager.onAvatarVisible((info) => {
-        // ★ Avatar 用の loading indicator は AVATAR_VISIBLE まで消さない（Phase 4 §20）。
-        //   model load 完了では消さない。splash の既存タイマーとは別物なので触らない。
-        this.loadingEl.classList.add('hidden');
-        document.dispatchEvent(new CustomEvent('avatar:visible', {
-          detail: info,
-        }));
-      });
 
       // AudioSyncPlayer に LiveAudioManager をバインド
       this.syncPlayer.bindLiveAudioManager(liveAudioManager);
@@ -299,18 +234,27 @@ const {
           '[TRACE] a2eTrace=1 (通常 avatar 経路のまま trace のみ有効 / cache path は本番と同一)'
         );
       }
-      // [FULL133 startup PoC] D だけ: 完成するまでキャンバスを見せない（フェードなし。完成した時点で一度に表示）
-      if ((window as any).__FULL133_POC_MODE === 'D') {
-        this.containerEl.style.visibility = 'hidden';
-        this.lamManager.setPocRevealGate(this.containerEl);
-      }
       try {
+        const tInit0 = performance.now();
+        const modelUrl = uika133k
+          ? '/avatar/uika-gakki-133k.zip'
+          : (config.modelUrl || '/avatar/meruru.zip');
         await this.lamManager.initialize({
           containerElement: this.containerEl,
-          modelUrl: uika133k
-            ? '/avatar/uika-gakki-133k.zip'
-            : (config.modelUrl || '/avatar/meruru.zip'),
+          modelUrl,
         });
+        try {
+          const rt = performance.getEntriesByName(new URL(modelUrl, location.href).href, 'resource')
+            .pop() as PerformanceResourceTiming | undefined;
+          console.log('[StartupTiming] avatar_init', JSON.stringify({
+            init_ms: Math.round(performance.now() - tInit0),
+            done_at_ms: Math.round(performance.now()),
+            zip_fetch_ms: rt ? Math.round(rt.responseEnd - rt.startTime) : null,
+            zip_transfer_bytes: rt ? rt.transferSize : null,
+            zip_encoded_bytes: rt ? rt.encodedBodySize : null,
+            sw_controlled: !!navigator.serviceWorker?.controller,
+          }));
+        } catch (e) { /* 計測ログのみ */ }
 
         // UIKA 133K のときだけ、renderer と初期 morph warm-up の完了を待つ。
         // 通常 LAM はこの wait を通らない。
@@ -319,8 +263,7 @@ const {
         }
 
         if (this.lamManager.isLoaded()) {
-          // ★ ここでは loading indicator を消さない。
-          //   AVATAR_VISIBLE（onAvatarVisible）まで出し続ける。
+          this.loadingEl.classList.add('hidden');
           this.syncPlayer.start();
           this.isInitialized = true;
           console.log('[LAMAvatar] 3Dアバター初期化完了');
