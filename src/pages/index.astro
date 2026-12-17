@@ -145,6 +145,43 @@ const apiBaseUrl = 'https://stbase---travel-sp-base-fmfxldo6kq-uc.a.run.app';  /
   </style>
 </head>
 <body>
+  <!-- 起動高速化 A・C 検証用プレビュー専用（本番に merge しない）: 計測ログを画面右下に表示する（表示のみ。動作は変えない） -->
+  <script is:inline>
+    (function () {
+      var lines = [], box = null, t = { live: null, avatar: null }, starts = 0;
+      function fmt(ms) { return (ms / 1000).toFixed(2) + 's'; }
+      function render() {
+        if (!box) {
+          if (!document.body) return;
+          box = document.createElement('div');
+          box.style.cssText = 'position:fixed;right:4px;bottom:4px;z-index:99999;max-width:96vw;max-height:45vh;overflow:auto;'
+            + 'background:rgba(0,0,0,.75);color:#0f0;font:10px/1.3 monospace;padding:4px;white-space:pre-wrap;pointer-events:auto';
+          box.onclick = function () { box.style.display = 'none'; };
+          document.body.appendChild(box);
+        }
+        var total = (t.live !== null && t.avatar !== null) ? Math.max(t.live, t.avatar) : null;
+        box.textContent = '[計測] ' + location.host.replace('travel-sp-git-', '').replace('-mirais-projects-87257550.vercel.app', '')
+          + '\n起動完了(アバター表示 かつ live_ready): ' + (total === null ? '待機中' : fmt(total))
+          + '\n' + lines.join('\n');
+      }
+      var orig = console.log;
+      console.log = function () {
+        try {
+          var s = Array.prototype.map.call(arguments, String).join(' ');
+          if (s.indexOf('[StartupTiming]') === 0 || s.indexOf('[AvatarZipCache]') === 0) {
+            var now = performance.now();
+            if (s.indexOf('session_start') >= 0) starts++;
+            if (s.indexOf('live_ready') >= 0) t.live = now;
+            if (s.indexOf('avatar_init') >= 0) t.avatar = now;
+            lines.push(fmt(now) + ' ' + s.replace('[StartupTiming] ', '').replace(/"type":"AVATAR_ZIP_CACHE",?/, ''));
+            render();
+          }
+        } catch (e) {}
+        return orig.apply(console, arguments);
+      };
+      document.addEventListener('DOMContentLoaded', render);
+    })();
+  </script>
   <div class="page-container">
     <header class="page-header">
       <h1 id="pageTitle">
