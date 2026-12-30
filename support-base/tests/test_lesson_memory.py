@@ -233,8 +233,11 @@ def test_finalize_saves_one_note_and_profile_update(store, db):
     lm.begin_lesson(store, 'u', 'l1', now=db.clock)
     _turns(store, 'l1', [('ai', 'Hi!'), ('user', '半年後にイタリア旅行に行きます'), ('ai', 'Great!')])
     upd = {'level': 2, 'counseling_status': 'completed', 'learning_goal': 'イタリア旅行で会話を楽しむ'}
-    assert lm.finalize_lesson(store, 'l1', 'u', evaluator=_ok_eval(update=upd)) == 'completed'
-    assert [n['lesson_note'] for n in db.tables['lesson_notes']] == ['自己紹介を練習した。']
+    ev = [{'turn_id': 2, 'quote': '半年後にイタリア旅行に行きます'}]
+    claims = [{'field': f, 'claim': '本人の発言から', 'evidence': ev} for f in upd]   # Phase 2: 変更には根拠が必要
+    raw = json.dumps({'lesson_note': '自己紹介を練習した。', 'profile_update': upd, 'change_claims': claims})
+    assert lm.finalize_lesson(store, 'l1', 'u', evaluator=lambda p: raw) == 'completed'
+    assert [n['lesson_note'].split('\n')[0] for n in db.tables['lesson_notes']] == ['自己紹介を練習した。']
     prof = db.tables['lesson_profiles'][0]
     assert prof['level'] == 2 and prof['counseling_status'] == 'completed' and prof['revision'] == 1
     assert db.tables['lesson_turns'] == []                                     # 一時データは削除
