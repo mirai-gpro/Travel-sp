@@ -18,6 +18,8 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
+import lesson_curriculum
+
 logger = logging.getLogger(__name__)
 
 # 直近のメモを何回分 LLM に渡すか（仕様書 §7.2「直近5回程度を目安」）
@@ -362,24 +364,51 @@ def get_recorder() -> TurnRecorder:
 # 評価・記録用 LLM（レッスン終了時）
 # ============================================================
 EVAL_PROMPT_JA = """あなたは、このユーザーを継続して担当する専属英会話講師です。
-今回のレッスンを振り返り、次回以降の自分の指導に役立つ情報を、簡潔な自由記述のレッスンメモとして記録してください。
-記述形式・項目は固定しません。必要だと思う情報だけを記録してください。
-実際の会話と過去の記録を根拠にし、確認できなかった事柄を事実として書かないでください。
-本人の発言と、講師としての推定が区別できるように書いてください。
-会話は音声認識の書き起こしです。認識の誤りを本人の英語力の欠点と断定しないでください。発音そのものは評価できていないので、発音を評価したと書かないでください。
-指導に関係のない個人情報や機微な情報は記録しないでください。
-英語力のレベル（1=入門, 2=初級, 3=中級, 4=中上級, 5=上級）、カウンセリングの状況、学習目的・目標、プロフィールメモ、学習計画を更新する必要がある場合だけ、更新内容を別に示してください。十分な根拠がなければ更新しないでください。過去の記録で本人が訂正を求めたことがあれば、それに従ってください。
+今回のレッスンを振り返り、次回以降の自分の指導に役立つ記録を作成してください。
 
-出力は次の JSON だけにしてください。
-{{"lesson_note": "今回のレッスンメモ（自由記述）",
- "profile_update": null}}
-更新が必要な場合は profile_update を、変更する項目だけを持つオブジェクトにしてください。使える項目:
-- "level": 1〜5 の整数、または判定を取り消す場合は null
+## 記録の方針
+- 実際の会話と過去の記録を根拠にし、確認できなかった事柄を事実として書かないでください。本人の発言と、講師としての推定を区別してください。
+- 会話は音声認識の書き起こしです。認識の誤りを本人の英語力の欠点と断定しないでください。発音・イントネーション・聞き取りの力そのものは書き起こしからは評価できません。評価したと書かず、not_assessed に入れてください。聞き返しをした等の実際の行動は記録して構いません。心理・性格・感情を、書き起こしの範囲を超えて断定しないでください。
+- 指導に関係のない個人情報や機微な情報は記録しないでください。本人が訂正・削除を求めた情報は、その希望どおりに直すか消してください。過去の記録で本人が訂正を求めたことがあれば、それに従ってください。
+- レベルの見立て、目標、学習計画、優先順位、習熟の状態、次回の方針は、あなたが本人に合わせて判断してください。固定の教材順序・回数・点数で決めないでください。
+- 更新は必要な項目だけにしてください。十分な根拠がなければ更新しないでください。毎回変更する必要はありません。
+
+## 出力（次の JSON だけ）
+{{"lesson_note": "今回のレッスンの引き継ぎメモ（自由記述）",
+ "profile_update": null,
+ "change_claims": [],
+ "not_assessed": ["pronunciation", "intonation"]}}
+
+### lesson_note
+自由記述です。記述形式・項目は固定しません。計画と違う活動をした場合は、その事実と理由、次回の方針を書いてください。
+
+### profile_update
+更新が必要な場合だけ、変更する項目だけを持つオブジェクトにしてください（更新が無ければ null）。使える項目:
+- "level": 1〜5 の整数（1=入門, 2=初級, 3=中級, 4=中上級, 5=上級。暫定の見立てで、試験の認定ではありません）。判定を取り消す場合は null
 - "counseling_status": "not_started" / "in_progress" / "completed"
-- "learning_goal": 学習目的・目標（自由記述）
-- "profile_note": 指導に役立つ本人の情報（自由記述）
-- "learning_plan": 学習計画・指導方針（自由記述）
-変更しない項目は含めないでください。
+- "learning_goal": 本人が確認した学習目的・目標（文字列）。その日の話題が変わっただけのことを、目標の変更として扱わないでください。
+- "learning_plan": 学習計画。次の形のオブジェクト:
+  {{"schema_version": 1, "goal_summary": "目標の要約",
+    "stages": [{{"stage_id": "stage_01", "title": "Can-Do 形式の到達目標", "status": "not_started", "focus_elements": "扱う要素", "coach_note": "講師のメモ"}}],
+    "next_session_intent": {{"target_stage_id": "stage_01", "pedagogical_goal": "次回のねらい", "flexibility_note": "当日の希望との調整の考え方"}}}}
+  - 本人の目的と今の力が把握できたときだけ作成してください。情報が足りないときは作成せず、足りない情報を lesson_note に書いてください。
+  - 段階の数・順序は本人に合わせて決めてください（4〜6段階は目安で、固定ではありません）。
+  - status: "not_started"=未着手, "in_progress"=挑戦中, "practical"=実用圏, "retained"=定着済み。1回できただけで別の場面での定着とみなさないでください。情報が足りなければ status は変えないでください。
+  - 既存の計画は原則として引き継ぎ、必要な箇所だけ変えてください。続く目標の stage_id は変えないでください。段階の追加・統合・廃止をした場合は、その理由を change_claims に書いてください。
+  - 変更する場合は、変えない段階も含めた計画の全体を出力してください。
+- "profile_note": 指導用のカルテ。次の形のオブジェクト:
+  {{"schema_version": 1, "confirmed_facts": ["本人が述べた、指導に必要な事実"], "coach_observations": ["会話に基づく講師の見立て（観察と仮説を区別する）"], "active_focus": ["今後改善・再確認したいことと、その理由"]}}
+  - 変更する場合は全体を出力してください。既存の内容のうち必要なものは引き継いでください。反証があった見立ては直すか取り下げてください。
+現在の学習計画・プロフィールメモが旧形式（自由記述）の場合は、その内容を失わないように新しい形に移してください。
+
+### change_claims（profile_update に入れた項目ごとに1件以上が必須）
+[{{"field": "変更した項目名", "stage_id": "学習計画の特定の段階についての場合だけ付ける", "claim": "変更の内容と理由", "evidence": [{{"turn_id": 3, "quote": "その発話からの正確な引用"}}]}}]
+- 段階の status を変えた場合、段階を廃止した場合、新しい段階を最初から "practical" か "retained" にした場合は、その段階ごとに stage_id を付けた主張を書いてください。
+- evidence は今回の会話の「ユーザー」の発話だけから選んでください。turn_id はその発話の [番号]、quote はその発話の文字をそのまま写してください（一部分の引用は可。言い換え・修正・要約は不可）。講師の発話や過去の記録は、今回の根拠にできません。
+- 根拠となるユーザーの発話が無い変更（昇格・降格・事実の変更を含む）はしないでください。
+
+### not_assessed
+今回評価できなかった項目の一覧（例: "pronunciation", "intonation"）。
 
 ## 現在の英会話プロフィール
 {profile}
@@ -387,21 +416,43 @@ EVAL_PROMPT_JA = """あなたは、このユーザーを継続して担当する
 ## 過去のレッスンメモ（古い順）
 {notes}
 
-## 今回のレッスン（{started_at} 開始）の会話
+## 今回のレッスン（{started_at} 開始）の会話（[番号] は evidence の turn_id に使います）
 {transcript}
 """
 
 
 def _format_profile_for_prompt(profile: Optional[Dict[str, Any]]) -> str:
+    """評価 LLM 用。計画・カルテは保存されている値をそのまま渡す（stage_id を引き継げるように）。"""
     if not profile:
         return '（記録なし）'
     level = profile.get('level')
+
+    def stored(field, empty):
+        v = profile.get(field)
+        if not (isinstance(v, str) and v.strip()):
+            return empty
+        if lesson_curriculum.parse_stored(v, field) is not None:
+            return v
+        return f"（旧形式の自由記述）{v}"
     lines = [
         f"- レベル: {level if level else '未判定'}",
         f"- カウンセリング: {profile.get('counseling_status') or 'not_started'}",
         f"- 学習目的・目標: {profile.get('learning_goal') or '（未記録）'}",
-        f"- プロフィールメモ: {profile.get('profile_note') or '（未記録）'}",
-        f"- 学習計画: {profile.get('learning_plan') or '（未記録）'}",
+        f"- プロフィールメモ: {stored('profile_note', '（未記録）')}",
+        f"- 学習計画: {stored('learning_plan', '（未策定）')}",
+    ]
+    return '\n'.join(lines)
+
+
+def _format_profile_for_live(profile: Optional[Dict[str, Any]]) -> str:
+    """Live 用。計画・カルテは読みやすい形に並べ替えるだけ（内容は変えない）。"""
+    level = profile.get('level')
+    lines = [
+        f"- レベル: {str(level) + '（暫定の見立て）' if level else '未判定'}",
+        f"- カウンセリング: {profile.get('counseling_status') or 'not_started'}",
+        f"- 学習目的・目標: {profile.get('learning_goal') or '（未記録）'}",
+        f"- プロフィールメモ:\n{lesson_curriculum.render_profile_note(profile.get('profile_note'))}",
+        f"- 学習計画:\n{lesson_curriculum.render_plan(profile.get('learning_plan'))}",
     ]
     return '\n'.join(lines)
 
@@ -420,12 +471,18 @@ def _format_transcript(turns: List[Dict[str, Any]]) -> str:
     return '\n'.join(f"{'ユーザー' if t['role'] == 'user' else '講師'}: {t['text']}" for t in turns)
 
 
+def _format_numbered_transcript(turns: List[Dict[str, Any]]) -> str:
+    """評価用。finalize_lesson が取得した発話の並び（id 順）に 1 始まりの番号を付ける（DB の id ではない）。"""
+    return '\n'.join(f"[{i}] {'ユーザー' if t['role'] == 'user' else '講師'}: {t['text']}"
+                     for i, t in enumerate(turns, 1))
+
+
 def build_eval_prompt(profile, notes, turns, started_at) -> str:
     started = _parse_ts(started_at)
     return EVAL_PROMPT_JA.format(
         profile=_format_profile_for_prompt(profile),
         notes=_format_notes(notes),
-        transcript=_format_transcript(turns),
+        transcript=_format_numbered_transcript(turns),
         started_at=started.strftime('%Y-%m-%d %H:%M') if started else '日時不明',
     )
 
@@ -444,8 +501,15 @@ def gemini_evaluator(prompt: str) -> str:
     return response.text
 
 
-def validate_evaluation(raw: str) -> Dict[str, Any]:
-    """型・範囲だけを検証する（内容は判定しない）。不正なら例外。"""
+def validate_evaluation(raw: str, turns: List[Dict[str, Any]],
+                        profile: Optional[Dict[str, Any]] = None,
+                        lesson_id: str = '') -> Dict[str, Any]:
+    """形式・範囲と、根拠の実在だけを検証する（内容の教育的な妥当性は判定しない）。不正なら例外。
+    - learning_plan / profile_note は構造を検証し、JSON 文字列にして既存の p_profile_update に入れる。
+    - 既存と同じ値の項目は更新しない。空の値で既存の値を上書きしない。
+    - 実際に変わる項目には、今回のユーザー発話に実在する根拠（change_claims）が必要。
+    - 検証済みの変更理由・根拠は、lesson_note の末尾に短く追記する。
+    戻り値: {'lesson_note': str, 'profile_update': dict|None, 'change_claims': list, 'not_assessed': list}"""
     try:
         obj = json.loads(raw)
     except (TypeError, ValueError) as e:
@@ -455,29 +519,57 @@ def validate_evaluation(raw: str) -> Dict[str, Any]:
     note = obj.get('lesson_note')
     if not isinstance(note, str) or not note.strip():
         raise LessonMemoryError('eval_note_missing')
+    profile = profile or {}
     update = obj.get('profile_update')
-    clean: Optional[Dict[str, Any]] = None
-    if update is not None:
-        if not isinstance(update, dict):
-            raise LessonMemoryError('eval_update_not_object')
-        clean = {}
-        for k, v in update.items():
-            if k == 'level':
-                if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 5):
-                    raise LessonMemoryError(f'eval_bad_level: {v!r}')
-                clean['level'] = v
-            elif k == 'counseling_status':
-                if v not in COUNSELING_STATUSES:
-                    raise LessonMemoryError(f'eval_bad_counseling_status: {v!r}')
-                clean[k] = v
-            elif k in PROFILE_TEXT_FIELDS:
-                if not isinstance(v, str):
-                    raise LessonMemoryError(f'eval_bad_text_field: {k}')
-                clean[k] = v.strip()
-            else:
-                logger.warning(f"[LessonMemory] 評価 LLM の未知の更新項目を無視: {k}")
-        clean = clean or None
-    return {'lesson_note': note.strip(), 'profile_update': clean}
+    clean: Dict[str, Any] = {}
+    raw_fields: List[str] = []
+    new_plan = None
+    old_plan = lesson_curriculum.parse_stored(profile.get('learning_plan'), 'learning_plan')
+    try:
+        if update is not None:
+            if not isinstance(update, dict):
+                raise LessonMemoryError('eval_update_not_object')
+            for k, v in update.items():
+                if k == 'level':
+                    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 5):
+                        raise LessonMemoryError(f'eval_bad_level: {v!r}')
+                    value, same = v, v == profile.get('level')
+                elif k == 'counseling_status':
+                    if v not in COUNSELING_STATUSES:
+                        raise LessonMemoryError(f'eval_bad_counseling_status: {v!r}')
+                    value, same = v, v == (profile.get('counseling_status') or 'not_started')
+                elif k == 'learning_goal':
+                    if not isinstance(v, str) or not v.strip():
+                        raise LessonMemoryError('eval_bad_text_field: learning_goal')
+                    value = v.strip()
+                    same = value == (profile.get('learning_goal') or '').strip()
+                elif k == 'learning_plan':
+                    plan = lesson_curriculum.validate_plan(v)
+                    value, same = lesson_curriculum.serialize(plan), plan == old_plan
+                    if not same:
+                        new_plan = plan
+                elif k == 'profile_note':
+                    pn = lesson_curriculum.validate_profile_note(v)
+                    value = lesson_curriculum.serialize(pn)
+                    same = pn == lesson_curriculum.parse_stored(profile.get('profile_note'), 'profile_note')
+                else:
+                    logger.warning(f"[LessonMemory] 評価 LLM の未知の更新項目を無視: {k}")
+                    continue
+                raw_fields.append(k)
+                if not same:
+                    clean[k] = value
+        claims = lesson_curriculum.validate_claims(
+            obj.get('change_claims'), raw_fields,
+            {'fields': list(clean), 'learning_plan_obj': new_plan}, old_plan, turns)
+        not_assessed = lesson_curriculum.validate_not_assessed(obj.get('not_assessed'))
+    except lesson_curriculum.CurriculumError as e:
+        raise LessonMemoryError(f'eval_{e}')
+    note = note.strip()
+    appendix = lesson_curriculum.format_grounding_appendix(lesson_id, claims, not_assessed)
+    if appendix:
+        note = f"{note}\n\n{appendix}"
+    return {'lesson_note': note, 'profile_update': clean or None,
+            'change_claims': claims, 'not_assessed': not_assessed}
 
 
 # ============================================================
@@ -505,11 +597,12 @@ def finalize_lesson(store: LessonStore, lesson_id: str, user_id: str,
             raise LessonMemoryError('profile_missing')
         notes = store.recent_notes(user_id)
         prompt = build_eval_prompt(profile, notes, turns, session.get('started_at'))
-        result = validate_evaluation(evaluator(prompt))
+        result = validate_evaluation(evaluator(prompt), turns, profile, lesson_id)
         store.finalize(lesson_id, user_id, result['lesson_note'], result['profile_update'],
                        int(profile.get('revision') or 0))
         logger.info(f"[LessonMemory] レッスンメモを保存: lesson_id={lesson_id} turns={len(turns)} "
-                    f"profile_update={sorted((result['profile_update'] or {}).keys())}")
+                    f"profile_update={sorted((result['profile_update'] or {}).keys())} "
+                    f"claims={len(result['change_claims'])}")
         return 'completed'
     except Exception as e:
         logger.error(f"[LessonMemory] 終了処理に失敗（記録は未保存）: lesson_id={lesson_id} "
@@ -591,11 +684,15 @@ LESSON_TEACHER_POLICY_JA = """## 講師としての前提（システムから�
 - 記録に無いことを覚えているふりをしないでください。記録を機械的に読み上げないでください。
 - 名前を知っていることと、英会話のカウンセリングが済んでいることは別です。カウンセリングが済んでいなければ、自然な会話の中で、英語で何をしたいか・当面の目標・現在の英語力を把握してください。質問の内容や数、進め方はあなたが決めてください。ユーザーがすぐに練習したい場合は、その練習を通じて把握して構いません。
 - レッスン中にメモやレベルを口頭で発表する必要はありません。記録はレッスン終了後に別途作成されます。
-- レッスンの最初の話し方（振り返るか、本人の希望を聞くか等）は、記録とユーザーの様子からあなたが決めてください。"""
+- レッスンの最初の話し方（振り返るか、本人の希望を聞くか等）は、記録とユーザーの様子からあなたが決めてください。
+- 学習計画（到達目標の段階と次回の方針）は進め方の参考です。当日の本人の希望や状況を尊重し、自然につなげられるときは計画の目標につなげてください。つなげるのが不自然なときや急ぎの必要があるときは、その日の希望に応じて構いません（計画と違う活動になったことは、終了後の記録に残ります）。
+- 話題と練習するスキルは分けて考えてください。例えば「過去形で体験を話す」目標は、本人の好きな映画・仕事・旅行などの話題で練習できます。
+- 上達や課題は、実際のやり取りを根拠にして具体的に伝えてください。根拠のない賞賛や、求められていない訂正の押し付けはしないでください。
+- 記録や今回の会話で既に答えてもらったことを、繰り返し質問しないでください。"""
 
 
 COUNSELING_FIRST_JA = """## 今回のレッスンの最初に行うこと（最優先）
-このユーザーの英会話のカウンセリングは{state}です。レッスンの最初の発話で短く自己紹介したうえで、次の順で本人と共有してください。{resume}
+このユーザーの英会話のカウンセリングは{state}です。{opening}次の順で本人と共有してください。{resume}
 1. 英会話を学ぶ目的と、当面の目標を聞く（日本語でもよい）。
 2. 英語で短いやり取りをして、今の英語力を確かめる。勉強した期間などの自己申告だけでレベルを決めない。簡単な質問から始め、答えられれば少し難しくする。試験や一問一答の形にはしない。
 3. 観察したことをもとに、暫定のレベル（1=入門〜5=上級）と当面の進め方を本人に伝えて合意してから、練習に入る。
@@ -606,11 +703,11 @@ COUNSELING_FIRST_JA = """## 今回のレッスンの最初に行うこと（最�
 def _profile_block(profile: Optional[Dict[str, Any]]) -> str:
     if not profile:
         return '（まだ記録はありません）'
-    return _format_profile_for_prompt(profile)
+    return _format_profile_for_live(profile)
 
 
 def build_lesson_memory_context(state: Dict[str, Any], preferred_name: str = '',
-                                name_honorific: str = '') -> str:
+                                name_honorific: str = '', now: Optional[datetime] = None) -> str:
     """Live の {user_context} に入れる文章。台本（固定の挨拶文）は含めない。"""
     parts = [LESSON_TEACHER_POLICY_JA, '', '## ユーザー']
     full_name = f"{preferred_name}{name_honorific}" if preferred_name else ''
@@ -637,10 +734,13 @@ def build_lesson_memory_context(state: Dict[str, Any], preferred_name: str = '',
     counseling = profile.get('counseling_status') or 'not_started'
     if counseling != 'completed' and not (state.get('current_turns') or []):
         parts.append('')
+        has_notes = bool(state.get('notes'))
         parts.append(COUNSELING_FIRST_JA.format(
             state='途中です' if counseling == 'in_progress' else 'まだ行っていません',
-            resume='途中なので、下の記録にある内容は聞き直さず、足りないところから続けてください。'
-                   if counseling == 'in_progress' else ''))
+            opening=('これまでのレッスンの記録があるので、初回の挨拶や改めての自己紹介はせず、記録を踏まえて、'
+                     if has_notes else 'レッスンの最初の発話で短く自己紹介したうえで、'),
+            resume='下の記録にある内容は聞き直さず、足りないところから続けてください。'
+                   if (counseling == 'in_progress' or has_notes) else ''))
 
     parts.append('')
     parts.append('### 英会話プロフィール')
@@ -651,6 +751,11 @@ def build_lesson_memory_context(state: Dict[str, Any], preferred_name: str = '',
         parts.append('')
         total = state.get('total_notes') or len(notes)
         parts.append(f"### 過去のレッスンメモ（全{total}回のうち直近{len(notes)}回、古い順）")
+        last = _parse_ts(notes[-1].get('started_at'))
+        if last:
+            days = ((now or _now()).date() - last.date()).days
+            if days >= 0:
+                parts.append(f"（最新のメモのレッスン日から{days}日）")
         parts.append(_format_notes(notes))
 
     for turns in state.get('pending') or []:
