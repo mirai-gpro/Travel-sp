@@ -105,6 +105,23 @@ jobs:
           sleep 15
           curl -sf "${{ env.SERVICE_URL }}/health" | python3 -m json.tool || echo "Health check pending (cold start)"
 
+      # 診断用（読み取りのみ）: デプロイ後のサービス状態とリビジョン一覧を表示する。
+      # 環境変数・シークレットは表示しない（status と template の metadata だけ）。トラフィックは変えない。
+      - name: Show service state (read-only)
+        run: |
+          echo "== service status"
+          gcloud run services describe ${{ env.SERVICE_NAME }} \
+            --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} \
+            --format='yaml(status)'
+          echo "== service template metadata"
+          gcloud run services describe ${{ env.SERVICE_NAME }} \
+            --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} \
+            --format='yaml(spec.template.metadata)'
+          echo "== revisions (newest first)"
+          gcloud run revisions list --service=${{ env.SERVICE_NAME }} \
+            --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} --limit=10
+          echo "== this run's image: ${{ env.IMAGE }}"
+
       # 手動実行（workflow_dispatch）で traffic を指定した時だけ本番トラフィックを切り替える。
       # push での自動デプロイは従来どおり切り替えない。
       - name: Switch production traffic (manual only)
