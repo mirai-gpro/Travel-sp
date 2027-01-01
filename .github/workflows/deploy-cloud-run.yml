@@ -113,10 +113,9 @@ jobs:
           TRAFFIC: ${{ github.event.inputs.traffic }}
         run: |
           if [ "$TRAFFIC" = "latest" ]; then
-            REV=$(gcloud run revisions list --service=${{ env.SERVICE_NAME }} \
+            REV=$(gcloud run services describe ${{ env.SERVICE_NAME }} \
               --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} \
-              --format='value(metadata.name,spec.containers[0].image)' \
-              | grep -F "${{ env.IMAGE }}" | head -1 | awk '{print $1}')
+              --format='value(status.latestReadyRevisionName)')
           else
             REV="$TRAFFIC"
           fi
