@@ -243,7 +243,7 @@ def test_show_on_screen_is_only_in_lesson_tools():
     s.system_prompt, s.conversation_history, s.language, s.voice_model, s.live_voice = 'x', [], 'ja', '', ''
     s.mode = 'lesson'
     names = [d.name for d in s._build_config()['tools'][0].function_declarations]
-    assert names == ['update_user_profile', 'show_on_screen']
+    assert names == ['update_user_profile', 'show_on_screen', 'update_lesson_ui']
     assert lah.SHOW_ON_SCREEN_DECLARATION.behavior == lah.types.Behavior.NON_BLOCKING
     s.mode = 'concierge'
     assert 'show_on_screen' not in [d.name for d in s._build_config()['tools'][0].function_declarations]

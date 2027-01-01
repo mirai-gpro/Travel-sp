@@ -320,3 +320,196 @@ def render_profile_note(text: Any) -> str:
             lines.append(f"  {labels[sec]}:")
             lines.extend(f"    - {i}" for i in note[sec])
     return '\n'.join(lines)
+
+
+# ============================================================
+# 本人向けの表示用投影（達成度の計算。教育上の判断はしない）
+# ============================================================
+# 学習計画の stages を到達項目（Can-Do）として数える。practical / retained だけを到達に数える。
+LEVEL_LABEL_JA = {1: '入門', 2: '初級', 3: '中級', 4: '中上級', 5: '上級'}
+RESULT_SCHEMA_VERSION = 1
+RESULT_BEGIN = '<<<LESSON_RESULT_V1>>>'
+RESULT_END = '<<<END_LESSON_RESULT>>>'
+MAX_SUMMARY_ITEMS = 2
+MAX_SUMMARY_LEN = 200
+
+
+def progress_of(plan: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:
+    """有効な計画の到達数・総数・百分率（四捨五入の整数）。計画が無い・段階が無い時は None（0% にしない）。"""
+    if not plan or not plan.get('stages'):
+        return None
+    total = len(plan['stages'])
+    achieved = sum(1 for s in plan['stages'] if s.get('status') in MASTERY_STATUSES)
+    return {'achieved': achieved, 'total': total, 'percent': int(achieved * 100 / total + 0.5)}
+
+
+def project_for_learner(profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """保存済みプロフィールから、本人に見せてよい項目だけを取り出す。
+    カルテ（profile_note）、coach_note、所有鍵、行全体は含めない。旧形式・壊れた計画は「構造化された計画なし」。"""
+    profile = profile or {}
+    plan = parse_stored(profile.get('learning_plan'), 'learning_plan')
+    level = profile.get('level')
+    if not (_is_int(level) and 1 <= level <= 5):
+        level = None
+    goal = (profile.get('learning_goal') or '').strip() or (plan or {}).get('goal_summary') or None
+    out: Dict[str, Any] = {
+        'goal': goal,
+        'level': level,
+        'counseling_status': profile.get('counseling_status') or 'not_started',
+        'has_plan': plan is not None,
+        'progress': progress_of(plan),
+        'stages': [],
+        'next_intent': None,
+    }
+    if plan:
+        out['stages'] = [{'stage_id': s['stage_id'], 'title': s['title'], 'status': s['status']}
+                         for s in plan['stages']]
+        nsi = plan.get('next_session_intent')
+        if nsi:
+            titles = {s['stage_id']: s['title'] for s in plan['stages']}
+            out['next_intent'] = {'target_stage_id': nsi['target_stage_id'],
+                                  'target_title': titles.get(nsi['target_stage_id'], ''),
+                                  'text': nsi.get('pedagogical_goal') or ''}
+    return out
+
+
+def validate_learner_summary(v: Any) -> Dict[str, Any]:
+    """評価 LLM の本人向け要約（任意項目）。無ければ空。型が不正なら例外。"""
+    if v is None:
+        return {'achievements': [], 'plan_change_reason': None}
+    if not isinstance(v, dict):
+        raise CurriculumError('summary_not_object')
+    ach = v.get('achievements', [])
+    if ach is None:
+        ach = []
+    if not isinstance(ach, list) or len(ach) > MAX_SUMMARY_ITEMS:
+        raise CurriculumError('summary_bad_achievements')
+    out_ach = []
+    for a in ach:
+        a = _text(a, 'summary_achievement')
+        out_ach.append(a[:MAX_SUMMARY_LEN])
+    reason = v.get('plan_change_reason')
+    if reason is not None:
+        reason = _text(reason, 'summary_plan_change_reason', allow_empty=True)[:MAX_SUMMARY_LEN] or None
+    return {'achievements': out_ach, 'plan_change_reason': reason}
+
+
+def build_lesson_result(lesson_id: str, old_profile: Dict[str, Any], clean_update: Optional[Dict[str, Any]],
+                        summary: Dict[str, Any], stale: bool) -> Dict[str, Any]:
+    """確定した終了結果（本人向け）。数値・項目名は検証済みの旧／新の計画から決め、LLM に数字を作らせない。
+    stale: このレッスンの開始後にプロフィールが別の処理で更新されていた（開始時の表示と比較できない）。"""
+    clean_update = clean_update or {}
+    old_plan = parse_stored((old_profile or {}).get('learning_plan'), 'learning_plan')
+    if 'learning_plan' in clean_update:
+        new_plan = parse_stored(clean_update['learning_plan'], 'learning_plan')
+    else:
+        new_plan = old_plan
+    old_goal = ((old_profile or {}).get('learning_goal') or '').strip()
+    new_goal = clean_update.get('learning_goal', old_goal) or ''
+    before, after = progress_of(old_plan), progress_of(new_plan)
+    plan_changed = 'learning_plan' in clean_update or 'learning_goal' in clean_update
+
+    def shape(p):
+        return None if not p else [(s['stage_id'], s['title']) for s in p['stages']]
+
+    same_items = (old_plan is not None and new_plan is not None and shape(old_plan) == shape(new_plan)
+                  and old_plan['goal_summary'] == new_plan['goal_summary'] and old_goal == new_goal.strip())
+    comparable = bool(before and after and same_items and not stale)
+    newly = []
+    if old_plan and new_plan and not stale:
+        old_by_id = {s['stage_id']: s for s in old_plan['stages']}
+        for s in new_plan['stages']:
+            o = old_by_id.get(s['stage_id'])
+            if (o and o['title'] == s['title'] and o['status'] not in MASTERY_STATUSES
+                    and s['status'] in MASTERY_STATUSES):
+                newly.append(s['title'])
+    nsi = (new_plan or {}).get('next_session_intent')
+    next_intent = None
+    if nsi:
+        titles = {s['stage_id']: s['title'] for s in new_plan['stages']}
+        next_intent = nsi.get('pedagogical_goal') or titles.get(nsi['target_stage_id']) or None
+    level = clean_update.get('level', (old_profile or {}).get('level'))
+    return {
+        'schema_version': RESULT_SCHEMA_VERSION,
+        'lesson_id': lesson_id,
+        'goal': new_goal.strip() or (new_plan or {}).get('goal_summary') or None,
+        'level': level if _is_int(level) and 1 <= level <= 5 else None,
+        'before': before if not stale else None,
+        'after': after,
+        'comparable': comparable,
+        'delta_points': (after['percent'] - before['percent']) if comparable else None,
+        'newly_achieved': newly,
+        'achievements': summary.get('achievements') or [],
+        'next_intent': next_intent,
+        'plan_changed': plan_changed,
+        'plan_change_reason': summary.get('plan_change_reason') if plan_changed else None,
+        'baseline': before is None and after is not None,
+        'stale': stale,
+    }
+
+
+def format_result_block(result: Dict[str, Any]) -> str:
+    """lesson_note の末尾に付ける、版付きの構造化終了結果（1行の JSON を区切りで囲む）。"""
+    return f"{RESULT_BEGIN}{json.dumps(result, ensure_ascii=False, separators=(',', ':'))}{RESULT_END}"
+
+
+def split_result_block(note: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """メモ本文と構造化終了結果を分ける。結果が無い・壊れている時は (本文, None)。
+    LLM の入力・記憶の表示には本文だけを使う（構造化部分を混ぜない）。"""
+    if not isinstance(note, str):
+        return note, None
+    i = note.rfind(RESULT_BEGIN)
+    if i < 0 or not note.rstrip().endswith(RESULT_END):
+        return note, None
+    body = note[:i].rstrip()
+    payload = note.rstrip()[i + len(RESULT_BEGIN):-len(RESULT_END)]
+    try:
+        obj = json.loads(payload)
+    except ValueError:
+        return body, None
+    if not isinstance(obj, dict) or obj.get('schema_version') != RESULT_SCHEMA_VERSION:
+        return body, None
+    return body, obj
+
+
+# ============================================================
+# Live の update_lesson_ui の引数検証（画面表示用。プロフィールは更新しない）
+# ============================================================
+UI_PHASES = ('purpose', 'goal', 'assessment', 'result', 'review', 'review_practice', 'lesson', 'reflection')
+MAX_UI_GOAL_LEN = 120
+MAX_UI_PLAN_ITEMS = 15
+MAX_UI_ITEM_LEN = 80
+
+
+def validate_ui_update(args: Any, allowed_stage_ids: List[str]) -> Dict[str, Any]:
+    """phase は必須。他は任意。不正な値は例外（呼び出し側は音声を止めず、画面は最後の有効な状態のまま）。"""
+    if not isinstance(args, dict):
+        raise CurriculumError('ui_not_object')
+    phase = args.get('phase')
+    if phase not in UI_PHASES:
+        raise CurriculumError(f'ui_bad_phase: {phase!r}')
+    out: Dict[str, Any] = {'phase': phase, 'display_goal': None, 'provisional_level': None,
+                           'focus_stage_id': None, 'plan_items': None}
+    goal = args.get('display_goal')
+    if goal is not None:
+        goal = _text(goal, 'ui_display_goal', allow_empty=True)
+        out['display_goal'] = goal[:MAX_UI_GOAL_LEN] or None
+    level = args.get('provisional_level')
+    if level is not None:
+        if isinstance(level, float) and level.is_integer():
+            level = int(level)   # JSON の数値が float で届く場合
+        if not _is_int(level) or not 1 <= level <= 5:
+            raise CurriculumError(f'ui_bad_level: {level!r}')
+        out['provisional_level'] = level
+    sid = args.get('focus_stage_id')
+    if sid is not None and sid != '':
+        if sid not in allowed_stage_ids:
+            raise CurriculumError('ui_unknown_stage_id')
+        out['focus_stage_id'] = sid
+    items = args.get('plan_items')
+    if items is not None:
+        if not isinstance(items, list) or len(items) > MAX_UI_PLAN_ITEMS:
+            raise CurriculumError('ui_bad_plan_items')
+        clean = [(_text(t, 'ui_plan_item'))[:MAX_UI_ITEM_LEN] for t in items]
+        out['plan_items'] = clean or None
+    return out
