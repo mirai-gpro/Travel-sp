@@ -224,6 +224,39 @@ SHOW_ON_SCREEN_DECLARATION = types.FunctionDeclaration(
 )
 
 
+# 英会話レッスン: 画面上部の学習情報（段階・合意した目標・暫定レベル）を講師（LLM）が知らせる
+# show_on_screen と同じく NON_BLOCKING + SILENT。プロフィールは更新しない（正式な記録は終了後の評価で作る）
+UPDATE_LESSON_UI_DECLARATION = types.FunctionDeclaration(
+    name="update_lesson_ui",
+    behavior=types.Behavior.NON_BLOCKING,
+    description=(
+        "画面上部の表示（今レッスンで何をしているか・直近の目標・暫定レベル）を更新する。"
+        "レッスンの段階が変わった時、本人と目標に合意した時、暫定のレベルを伝えた時だけ呼ぶ。毎回の発話では呼ばない。"
+        "段階: purpose=英会話を学ぶ目的の相談, goal=直近の目標の相談, assessment=会話・聞き取りでのレベル確認の実施中, "
+        "result=レベルと計画の結果共有, review=前回の振り返りと今日の進め方の相談, "
+        "review_practice=本人が選んだ復習の練習の実施中, lesson=今日のレッスンの練習, reflection=今日の振り返り。"
+        "review と review_practice は区別する（相談中は review、実際に復習の練習を始めたら review_practice）。"
+    ),
+    parameters=types.Schema(
+        type="OBJECT",
+        properties={
+            "phase": types.Schema(type="STRING", enum=["purpose", "goal", "assessment", "result", "review",
+                                                       "review_practice", "lesson", "reflection"],
+                                  description="今の段階"),
+            "display_goal": types.Schema(type="STRING",
+                                         description="本人と合意した直近の目標（合意した時だけ。短い日本語）"),
+            "provisional_level": types.Schema(type="INTEGER", minimum=1, maximum=5,
+                                              description="本人に伝えた暫定のレベル（1=入門〜5=上級。伝えた時だけ）"),
+            "focus_stage_id": types.Schema(type="STRING",
+                                           description="今取り組んでいる学習計画の段階の stage_id（記録の計画にある時だけ）"),
+            "plan_items": types.Schema(type="ARRAY", items=types.Schema(type="STRING"),
+                                       description="初回に本人と共有した暫定の到達項目（Can-Do）の一覧（共有した時だけ）"),
+        },
+        required=["phase"],
+    ),
+)
+
+
 # ============================================================
 # レッスンモード用コンテキスト構築
 # ============================================================
@@ -384,6 +417,11 @@ class LiveAPISession:
         self.user_id = user_id  # 長期記憶のプロファイル更新に使用
         # 英会話レッスン Phase 1: 確定発話の通知先（lesson のみ app 側で設定。None なら何もしない）
         self.history_listener = None
+        # 英会話レッスン: 画面の学習情報の通知先（lesson のみ app 側で設定）。
+        # {'lesson_id': str, 'stage_ids': [str]}。None なら update_lesson_ui を画面に送らない
+        self.lesson_ui = None
+        self._lesson_ui_conn = os.urandom(6).hex()
+        self._lesson_ui_seq = 0
 
         # 初期あいさつフェーズ（ダミーメッセージのinput_transcriptionを非表示）
         # （仕様書02 セクション4.5.5）
@@ -473,7 +511,8 @@ class LiveAPISession:
         if self.mode == 'lesson':
             # lessonモードはショップ検索不要、プロファイル更新のみ
             config["tools"] = [types.Tool(function_declarations=[UPDATE_USER_PROFILE_DECLARATION,
-                                                                 SHOW_ON_SCREEN_DECLARATION])]
+                                                                 SHOW_ON_SCREEN_DECLARATION,
+                                                                 UPDATE_LESSON_UI_DECLARATION])]
         else:
             # conciergeモード等はショップ検索 + プロファイル更新
             from new_shop_recommendation import flow_s as _flow_s_decl
@@ -903,6 +942,30 @@ class LiveAPISession:
                         name=fc.name,
                         id=fc.id,
                         response={"result": "表示しました" if text else "表示する文字がありません"},
+                        scheduling=types.FunctionResponseScheduling.SILENT,
+                    )]
+                )
+            elif fc.name == "update_lesson_ui" and self.mode == 'lesson':
+                # 英会話レッスン: 画面上部の学習情報。検証に失敗しても音声は止めず、画面は最後の有効な状態のまま
+                ok = False
+                try:
+                    import lesson_curriculum
+                    ui = self.lesson_ui or {}
+                    upd = lesson_curriculum.validate_ui_update(fc.args or {}, list(ui.get('stage_ids') or []))
+                    if ui.get('lesson_id'):
+                        self._lesson_ui_seq += 1
+                        upd.update({'lesson_id': ui['lesson_id'], 'conn': self._lesson_ui_conn,
+                                    'seq': self._lesson_ui_seq})
+                        self.socketio.emit('lesson_ui_update', upd, room=self.client_sid)
+                        ok = True
+                    logger.info(f"[LiveAPI] 画面の学習情報: phase={upd['phase']} sent={ok}")
+                except Exception as e:
+                    logger.warning(f"[LiveAPI] update_lesson_ui を無視: {e}")
+                await session.send_tool_response(
+                    function_responses=[types.FunctionResponse(
+                        name=fc.name,
+                        id=fc.id,
+                        response={"result": "表示を更新しました" if ok else "表示を更新できませんでした"},
                         scheduling=types.FunctionResponseScheduling.SILENT,
                     )]
                 )
