@@ -7,6 +7,11 @@ on:
       - 'support-base/**'
       - '.github/workflows/deploy-cloud-run.yml'
   workflow_dispatch:
+    inputs:
+      traffic:
+        description: '本番トラフィックの切替（空欄=切り替えない / latest=今回デプロイした版へ100% / リビジョン名=その版へ100%）'
+        required: false
+        default: ''
 
 env:
   PROJECT_ID: ai-avator-492205
@@ -99,3 +104,30 @@ jobs:
           echo "Waiting for service to be ready..."
           sleep 15
           curl -sf "${{ env.SERVICE_URL }}/health" | python3 -m json.tool || echo "Health check pending (cold start)"
+
+      # 手動実行（workflow_dispatch）で traffic を指定した時だけ本番トラフィックを切り替える。
+      # push での自動デプロイは従来どおり切り替えない。
+      - name: Switch production traffic (manual only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.traffic != ''
+        env:
+          TRAFFIC: ${{ github.event.inputs.traffic }}
+        run: |
+          if [ "$TRAFFIC" = "latest" ]; then
+            REV=$(gcloud run revisions list --service=${{ env.SERVICE_NAME }} \
+              --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} \
+              --format='value(metadata.name,spec.containers[0].image)' \
+              | grep -F "${{ env.IMAGE }}" | head -1 | awk '{print $1}')
+          else
+            REV="$TRAFFIC"
+          fi
+          if ! echo "$REV" | grep -Eq '^${{ env.SERVICE_NAME }}-[0-9a-z-]+$'; then
+            echo "::error::切替先のリビジョンが見つからないか、名前が不正です: '$REV'"
+            exit 1
+          fi
+          echo "::notice::本番トラフィックを $REV へ 100% 切り替えます"
+          gcloud run services update-traffic ${{ env.SERVICE_NAME }} \
+            --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} \
+            --to-revisions="$REV=100"
+          gcloud run services describe ${{ env.SERVICE_NAME }} \
+            --region=${{ env.REGION }} --project=${{ env.PROJECT_ID }} \
+            --format='table(status.traffic[].revisionName,status.traffic[].percent,status.traffic[].tag)'
