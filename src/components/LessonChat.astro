@@ -59,6 +59,9 @@ const { apiBaseUrl = '' } = Astro.props;
     </div>
   </div>
 
+  <!-- 英会話レッスン: 画面上部の学習情報（段階・直近の目標・達成度）。中身は lesson-controller.ts が文字として描画する -->
+  <section class="lp-context" id="lpContext" aria-live="polite" aria-label="学習の状況"></section>
+
   <div class="avatar-stage" id="avatarStage">
     <div class="avatar-container">
       <LAMAvatar modelUrl="/avatar/meruru.zip" />
@@ -67,7 +70,16 @@ const { apiBaseUrl = '' } = Astro.props;
 
   <div class="voice-status stopped" id="voiceStatus">🎤 Ready</div>
 
+  <div class="lp-chat-visibility" id="lpChatVisibility" hidden>
+    <button type="button" id="lpTextToggle" aria-pressed="false"></button>
+  </div>
+
   <div class="chat-area" id="chatArea"></div>
+
+  <!-- 学習計画の詳細（計画を見る） -->
+  <div class="lp-plan-overlay" id="lpPlanOverlay" hidden>
+    <div class="lp-plan-sheet" role="dialog" aria-modal="true" aria-labelledby="lpPlanTitle" id="lpPlanSheet" tabindex="-1"></div>
+  </div>
 
   <!-- レッスンモードではテキスト入力不要（音声のみ）。CSSで非表示 -->
   <div class="input-area" style="display:none;">
@@ -303,6 +315,68 @@ input:checked + .slider:before { transform: translateX(20px); }
 
 
 /* モバイル対応 */
+/* ===== 英会話レッスン: 学習情報（Phase 2 改訂）。既存のアバター・音声状態の表示は変えない ===== */
+/* 学習情報を足した分だけ、チャット欄が画面外に押し出されないよう、レッスン画面の高さを内容に合わせて伸ばす（アバターの大きさは変えない） */
+.gourmet-chat-container.mode-lesson { height: auto; min-height: 100vh; max-height: none; }
+.gourmet-chat-container.mode-lesson .chat-area { min-height: 140px; }
+.lp-context { flex: none; background: white; border-bottom: 1px solid #dae8df; padding: 8px 14px; z-index: 3; }
+.lp-context:empty { display: none; }
+:global(.lp-status-row) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+:global(.lp-status-dot) { width: 8px; height: 8px; border-radius: 50%; background: #10b981; flex: none; }
+:global(.lp-status-title) { font-weight: 700; color: #193b32; font-size: 15px; }
+:global(.lp-status-sub) { font-size: 12px; color: #678079; }
+:global(.lp-end-btn) { margin-left: auto; border: 1px solid #c9d9d0; background: white; color: #42755d; border-radius: 9px; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+:global(.lp-goal-box) { margin-top: 6px; background: #f4f8f6; border: 1px solid #dce9e3; border-radius: 10px; padding: 6px 10px; }
+:global(.lp-goal-head) { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+:global(.lp-tiny) { font-size: 11px; color: #678079; }
+:global(.lp-goal-title) { font-size: 14px; font-weight: 650; color: #253b35; overflow-wrap: anywhere; }
+:global(.lp-level-pill) { flex: none; font-size: 11px; font-weight: 700; color: #059669; background: #e1fbeb; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+:global(.lp-progress) { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+:global(.lp-track) { flex: 1; height: 8px; background: #dce9e3; border-radius: 999px; overflow: hidden; }
+:global(.lp-track > i) { display: block; height: 100%; background: linear-gradient(90deg, #059669, #10b981); border-radius: 999px; }
+:global(.lp-percent) { font-size: 13px; font-weight: 700; color: #059669; min-width: 3em; text-align: right; }
+:global(.lp-progress-detail) { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #54736a; margin-top: 2px; }
+:global(.lp-details-btn) { border: none; background: none; color: #059669; font-size: 12px; font-weight: 650; cursor: pointer; padding: 0; white-space: nowrap; }
+:global(.lp-unmeasured) { font-size: 12px; color: #678079; margin-top: 3px; }
+:global(.lp-onboard) { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+:global(.lp-onboard > span) { width: 22px; height: 4px; border-radius: 2px; background: #dce9e3; }
+:global(.lp-onboard > span.done) { background: #10b981; }
+:global(.lp-onboard > span.current) { background: #059669; }
+:global(.lp-onboard > em) { font-style: normal; font-size: 11px; color: #678079; margin-left: 4px; }
+.lp-chat-visibility { flex: none; display: flex; justify-content: flex-start; padding: 4px 12px 0; background: #f7f9fc; }
+.lp-chat-visibility[hidden] { display: none; }
+.lp-chat-visibility button { border: 1px solid #c9d9d0; background: white; border-radius: 9px; color: #42755d; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+/* ぼかしは文字の見た目だけ（本文は消さない）。吹き出しの配置・スクロールは変えない。hover では解除しない */
+:global(.chat-area.lp-blurred .message.user .message-text),
+:global(.chat-area.lp-blurred .message.assistant .message-text),
+:global(.chat-area.lp-blurred .lesson-card-meaning) { filter: blur(6px); user-select: none; -webkit-user-select: none; }
+:global(.lp-result-card) { background: #fff; border: 1px solid #d8e9df; border-radius: 13px; padding: 10px 12px; margin: 6px 0 10px; color: #253b35; }
+:global(.lp-result-card h3) { margin: 0 0 4px; font-size: 14px; color: #3f6b5b; }
+:global(.lp-result-line) { font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
+:global(.lp-result-nums) { font-size: 20px; font-weight: 800; color: #059669; }
+:global(.lp-result-delta) { font-size: 12px; font-weight: 700; color: #059669; background: #e1fbeb; border-radius: 999px; padding: 1px 8px; margin-left: 6px; }
+:global(.lp-result-new) { color: #059669; font-weight: 700; margin-right: 4px; }
+:global(.lp-new-lesson-btn) { margin-top: 8px; border: none; background: #059669; color: white; border-radius: 9px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+:global(.gourmet-chat-container.lp-ended .floating-buttons) { display: none; }
+.lp-plan-overlay { position: fixed; inset: 0; background: rgba(23, 60, 45, 0.4); z-index: 10001; display: flex; align-items: flex-end; justify-content: center; }
+.lp-plan-overlay[hidden] { display: none; }
+.lp-plan-sheet { background: white; border-radius: 20px 20px 0 0; width: 100%; max-width: 800px; max-height: 80vh; overflow-y: auto; padding: 16px 18px calc(16px + env(safe-area-inset-bottom)); outline: none; }
+:global(.lp-plan-head) { display: flex; justify-content: space-between; align-items: center; }
+:global(.lp-plan-head h3) { margin: 0; font-size: 15px; color: #193b32; }
+:global(.lp-plan-close) { border: none; background: none; font-size: 22px; cursor: pointer; color: #54736a; }
+:global(.lp-plan-list) { list-style: none; padding: 0; margin: 10px 0; }
+:global(.lp-plan-list li) { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 1px solid #eef4f1; font-size: 14px; overflow-wrap: anywhere; }
+:global(.lp-plan-list li small) { margin-left: auto; color: #678079; white-space: nowrap; font-size: 12px; }
+:global(.lp-plan-list li.done small) { color: #059669; font-weight: 700; }
+:global(.lp-plan-list li.focus) { background: #f4f8f6; }
+:global(.lp-plan-note) { font-size: 12px; color: #678079; }
+
+@media (max-height: 700px) {
+  .lp-context { padding: 5px 12px; }
+  :global(.lp-goal-box) { padding: 4px 8px; margin-top: 4px; }
+  :global(.lp-onboard) { margin-top: 3px; }
+}
+
 @media (max-width: 768px) {
   .avatar-stage { height: 300px; }
   .chat-area { max-height: 180px; padding: 8px 12px; }
